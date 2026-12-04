@@ -1,0 +1,1236 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[italian]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{siunitx}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\sisetup{output-decimal-marker={.}, group-separator={\,}}
+\graphicspath{{figs/}}
+
+\newcommand{\vv}{\bm{v}}
+\newcommand{\ff}{\bm{f}}
+\newcommand{\ttau}{\bm{\tau}}
+\newcommand{\HH}{\bm{H}}
+\newcommand{\nn}{\bm{n}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{Piattaforma mecanum Azrael:\\
+controllo centralizzato con limiti di trazione adattivi\\[0.3em]
+\large Prove in simulazione, confronto con il firmware attuale e sensitività}
+\author{}
+\date{4 dicembre 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Si descrive e si prova in simulazione un controllore di corpo per la base
+mecanum di Azrael che riceve la velocità desiderata e la stima di velocità
+di Nav2 e produce il PWM delle quattro ruote. Il controllore usa
+un'allocazione delle coppie che sfrutta il nullo della matrice cinematica,
+una scalatura uniforme che preserva la direzione del wrench e un unico
+parametro adattivo $\theta$ che riduce insieme limite di coppia e limite di
+accelerazione quando viene rilevato slittamento. Lo si confronta con il
+controllore attuale (\code{azrael\_base\_driver}: PID di velocità per
+ruota), replicato nel simulatore con il suo tempo di ciclo reale, con
+encoder, filtro e PWM software come sul robot. Sul pavimento buono i due
+controllori hanno prestazioni equivalenti; su una zona con $\mu=0.1$ il
+controllore proposto, con la scalatura applicata dall'anello di
+posizionamento come scalatura temporale del riferimento, riduce lo
+slittamento medio e massimo di circa un terzo e l'errore geometrico massimo
+sul percorso da 10 a \SI{7.5}{cm}, al prezzo di un ritardo sul percorso di
+circa \SI{0.8}{s}. Con un $\theta$ per ruota (\code{full\_ts\_w}, la
+configurazione raccomandata) l'errore geometrico massimo scende a
+\SI{5.2}{cm} e lo slittamento medio a metà di quello del firmware, con un
+ritardo di circa \SI{2.2}{s}. Un'analisi di sensitività su dodici parametri e un
+Monte Carlo con 40 impianti mostrano che il vantaggio sullo slittamento è
+robusto (in ogni impianto il controllore proposto slitta meno del
+firmware); sull'errore geometrico il controllore con $\theta$ unico ha la
+stessa mediana del firmware ma una coda più larga, mentre quello con
+$\theta$ per ruota lo dimezza in mediana e ha la coda più stretta. Il parametro critico è la forza
+controelettromotrice: compensarla sulla velocità misurata, invece che sul
+riferimento, porta alla perdita di controllo quando è sovrastimata del
+20\%. Nel firmware
+attuale sono emersi un tempo di ciclo irregolare e un problema nella
+ricezione UDP da verificare sul robot.
+\end{abstract}
+
+\tableofcontents
+
+%==========================================================================
+\section{Obiettivo e contesto}
+
+L'obiettivo è ridurre lo slittamento delle ruote mecanum senza disporre di
+una mappa dell'aderenza. Oggi la base è comandata da
+\code{azrael\_base\_driver} (Raspberry), che riceve $[v_x, v_y, \omega_z]$
+via UDP dalla NUC, ne limita l'accelerazione, calcola le velocità di ruota
+con la cinematica inversa e insegue ciascuna con un PID indipendente. In
+questo schema non c'è alcuna nozione di coppia trasmissibile a terra: un
+comando di velocità che il pavimento non può sostenere viene inseguito
+ruota per ruota fino alla saturazione, con slittamento e deviazione della
+traiettoria.
+
+La proposta sposta la decisione su come ripartire lo sforzo in un
+controllore di corpo centralizzato, che:
+\begin{itemize}[nosep]
+  \item ragiona in forze/coppie a terra e non in velocità di ruota;
+  \item ripartisce la coppia tra le ruote usando il grado di libertà
+        ridondante (nullo) della cinematica;
+  \item quando la richiesta supera il limite, la scala uniformemente
+        senza cambiarne la direzione;
+  \item adatta il limite di coppia e di accelerazione a un indicatore di
+        slittamento costruito dal confronto tra odometria delle ruote e
+        stima di velocità indipendente.
+\end{itemize}
+
+%==========================================================================
+\section{Cinematica della piattaforma}
+\label{sec:kin}
+
+\subsection{Convenzioni}
+Si adotta la convenzione della telemetria e dell'odometria di
+\code{azrael\_driver\_udp}: ordine ruote FR, FL, BL, BR (nomi dei giunti in
+\code{azrael\_joint\_states}), $x$ in avanti, $y$ a sinistra, $\omega_i>0$
+quando la ruota fa avanzare il robot. Con $r=\SI{0.1016}{m}$ e
+$l_{xy}=l_x+l_y=\SI{0.71}{m}$ (valori di entrambi i driver), la cinematica
+inversa coerente con \code{call\_odom()} è
+\begin{equation}
+  \bm{\omega} = \HH\,\vv,\qquad
+  \HH = \frac{1}{r}
+  \begin{bmatrix}
+    1 &  1 &  l_{xy}\\
+    1 & -1 & -l_{xy}\\
+    1 &  1 & -l_{xy}\\
+    1 & -1 &  l_{xy}
+  \end{bmatrix},
+  \qquad \vv=[v_x,\ v_y,\ \omega_z]^\top ,
+  \label{eq:H}
+\end{equation}
+che corrisponde a una disposizione dei rulli a X. Nel simulatore la stessa
+$\HH$ è ricostruita dalla geometria (posizione $\bm{p}_i$ della ruota e
+direzione $\bm{d}_i$ dell'asse del rullo a contatto,
+$\omega_i = \tfrac{\sqrt2}{r}\,\bm{d}_i\cdot\bm{v}_{c,i}$) e il codice
+verifica che le due coincidano.
+
+\subsection{Sistema di riferimento del firmware}
+Il firmware lavora in un sistema ruotato di \SI{90}{\degree}:
+\code{cmd\_vel\_callback} in \code{azrael\_driver\_udp} invia
+$[-v_y,\ v_x,\ \omega_z]$. Con questa rotazione le righe della cinematica
+inversa di \path{azrael_base_driver/src/driver.cpp} (righe 221--224)
+coincidono con quelle di~\eqref{eq:H}, tutte con il segno opposto: le
+convenzioni dei due driver sono coerenti. Il segno è poi gestito dai pin di
+direzione e dal segno di ciascun canale encoder.
+
+\subsection{Forze sul corpo e nullo}
+Dalla conservazione della potenza, le coppie a terra $\ttau\in\mathbb{R}^4$
+producono sul corpo il wrench
+\begin{equation}
+  \ff = \HH^\top \ttau,\qquad \HH^\top\in\mathbb{R}^{3\times4}.
+\end{equation}
+$\HH^\top$ ha un nullo di dimensione uno. Con~\eqref{eq:H} la SVD dà
+\begin{equation}
+  \nn = \tfrac12\,[-1,\ -1,\ 1,\ 1]^\top \qquad(\text{FR, FL, BL, BR}),
+\end{equation}
+cioè la coppia anteriore contro la coppia posteriore: le due ruote anteriori
+spingono in un verso, le due posteriori nell'altro, senza forza né momento
+netti. La nota di progetto parlava di ``diagonali''; con questa convenzione
+le ruote che lavorano insieme sono quelle dello stesso asse. Il vettore va
+comunque sempre calcolato numericamente.
+
+%==========================================================================
+\section{Il controllore attuale}
+\label{sec:fw}
+
+\subsection{Struttura}
+\code{azrael\_base\_driver} gira sul Raspberry con un thread di controllo
+\code{SCHED\_FIFO}. A ogni iterazione:
+\begin{enumerate}[nosep]
+  \item il comando ricevuto è rampato con passo
+        $a_{\max}\cdot\code{CONTROL\_LOOP\_DT}$
+        ($a_{\max}=\SI{1}{m/s^2}$, \SI{2}{rad/s^2},
+        $\code{CONTROL\_LOOP\_DT}=\SI{2}{ms}$);
+  \item la cinematica inversa dà $\omega_{\mathrm{ref},i}$;
+  \item la velocità misurata è filtrata con un Butterworth del secondo
+        ordine progettato per \SI{500}{Hz} con taglio a \SI{30}{Hz};
+  \item per ogni ruota un PID lavora sui moduli:
+        \begin{equation}
+          u_i = k_{\mathrm{ff}}|\omega_{\mathrm{ref},i}| + k_p e_i + k_i I_i,
+          \qquad e_i = |\omega_{\mathrm{ref},i}| - |\hat\omega_i|,
+        \end{equation}
+        con $k_{\mathrm{ff}}=14$, $k_p=10$, $k_i=5$ (in \% di PWM per
+        rad/s), $u_i\in[0,\,90]\%$, integrazione condizionale come
+        anti-windup e passo dell'integrale fisso a \SI{1}{ms};
+  \item la direzione è imposta dal segno di $\omega_{\mathrm{ref},i}$ su
+        un pin separato e il duty, troncato all'intero, va a
+        \code{softPwmWrite}.
+\end{enumerate}
+L'uscita è quindi unidirezionale rispetto al riferimento: il controllore
+non può applicare coppia opposta per frenare, se non tramite la frenatura
+del motore a PWM nullo. Il feedforward $k_{\mathrm{ff}}|\omega_{\mathrm{ref}}|$
+porta il motore circa alla velocità voluta: con il legame
+$\tau = a\,\mathrm{PWM} - b\,\omega$ l'anello si comporta come una sorgente
+di velocità con guadagno naturale $b = a/\omega_0$ più il proporzionale
+$k_p a$. Con i valori ipotizzati ($a=\SI{40}{N.m}$, $\omega_0=\SI{7.1}{rad/s}$)
+sono circa $5.6+4\approx\SI{10}{N.m/(rad/s)}$ per ruota.
+
+\subsection{Sensori e attuatori}
+\begin{itemize}[nosep]
+  \item \textbf{Encoder}: 520 impulsi/giro in quadratura (2080 conteggi) e
+        \code{setDataInterval(8)}: la velocità è aggiornata ogni
+        \SI{8}{ms} con una quantizzazione di
+        $2\pi/(2080\cdot\SI{0.008}{s})\approx\SI{0.38}{rad/s}$, cioè circa
+        \SI{3.8}{cm/s} alla periferia della ruota.
+  \item \textbf{PWM software}: \code{softPwmCreate} con range 100 dà un
+        periodo di $100\times\SI{100}{\micro s}=\SI{10}{ms}$ (\SI{100}{Hz});
+        il duty è letto a ogni periodo, quindi l'attuatore è un
+        mantenitore a \SI{10}{ms} con risoluzione dell'1\%.
+\end{itemize}
+
+\subsection{Tempo di ciclo reale}
+\label{sec:timing}
+Lo sleep è calcolato come
+$\code{CONTROL\_LOOP\_DT} - (t_{\mathrm{fine},k} - t_{\mathrm{fine},k-1})$,
+cioè sottraendo il tempo trascorso dalla \emph{fine} del ciclo precedente,
+che comprende lo sleep precedente. Dopo un ciclo con sleep l'intervallo
+misurato è già circa \SI{2}{ms} e il ciclo successivo non dorme; quello dopo
+misura solo il tempo di calcolo e dorme di nuovo quasi \SI{2}{ms}. Il
+risultato è una coppia di iterazioni quasi consecutive ogni
+$\approx\SI{2}{ms}+\varepsilon$ ($\varepsilon$ = ritardo di risveglio),
+con periodo medio di circa \SI{1}{ms}. Conseguenze:
+\begin{itemize}[nosep]
+  \item la rampa avanza due volte per periodo: l'accelerazione effettiva è
+        circa il doppio di quella configurata (\SI{2}{m/s^2},
+        \SI{4}{rad/s^2});
+  \item il filtro progettato per \SI{500}{Hz} gira a circa \SI{1}{kHz}
+        con campionamento irregolare: il taglio effettivo sale a circa
+        \SI{60}{Hz};
+  \item il passo fisso di \SI{1}{ms} dell'integrale coincide per caso con
+        il periodo medio, quindi l'integrale ha circa la velocità
+        prevista.
+\end{itemize}
+La correzione è uno sleep ad istante assoluto
+(\code{sleep\_until(next += DT)} o \code{clock\_nanosleep} con
+\code{TIMER\_ABSTIME}). Nel simulatore il firmware è replicato con questo
+ciclo reale (\code{fw}) e con quello nominale (\code{fw\_nom}).
+
+\subsection{Ricezione UDP (da verificare sul robot)}
+\label{sec:udp}
+La NUC invia il comando ogni \SI{8}{ms} (\code{timer\_udp\_send}), mentre il
+thread di ricezione del firmware esegue un \code{receive\_from} bloccante
+seguito da uno sleep di \SI{20}{ms}: legge al più \SI{50}{pacchetti/s}
+contro i 125 in arrivo. La coda del socket cresce fino a riempire il buffer
+di ricezione; da lì in poi il kernel scarta i pacchetti nuovi e il firmware
+legge pacchetti vecchi di circa (lunghezza della coda)$\times$\SI{20}{ms},
+potenzialmente secondi. Inoltre il thread tiene \code{mtx\_receive\_}
+durante la ricezione bloccante: se la NUC smette di inviare, esaurita la
+coda il thread di controllo resta fermo sul mutex e il PWM software
+continua con l'ultimo duty, quindi il robot non si ferma. La NUC invia zeri
+dopo \SI{1}{s} senza \code{cmd\_vel}, il che copre il caso di Nav2 fermo ma
+non quello di processo o rete caduti. Va verificato sul Raspberry
+(\code{ss -uam}, colonna Recv-Q) e corretto leggendo tutti i pacchetti
+disponibili senza bloccare e tenendo l'ultimo, senza mutex durante la
+ricezione, con un watchdog sull'età del comando. Nel simulatore la
+ricezione è considerata ideale.
+
+%==========================================================================
+\section{Architettura del controllo proposto}
+\label{sec:arch}
+
+Lo schema è una cascata:
+\begin{center}
+\small
+\begin{tabular}{l}
+posa di riferimento $\to$ [anello di posizione] $\to$ $\vv_t$ (cmd\_vel)\\
+$\vv_t \to$ [rate limiter $a_{\max}(\theta)$] $\to \vv_{\mathrm{ref}}, \bm{a}_{\mathrm{ref}}$\\
+$\vv_{\mathrm{ref}},\ \hat{\vv} \to$ [PI di corpo + feedforward, anti-windup] $\to \ff_{\mathrm{cmd}}$\\
+$\ff_{\mathrm{cmd}},\ \theta \to$ [allocazione: pseudoinversa + nullo + scalatura $\kappa$] $\to \ttau$\\
+$\ttau,\ \bm{\omega} \to$ [anello di ruota P + attrito + modello inverso] $\to$ PWM\\
+$\bm{\omega},\ \hat{\vv} \to$ [SlipMonitor] $\to \theta$
+\end{tabular}
+\end{center}
+L'integrale sta solo a livello corpo; l'anello di ruota è proporzionale,
+per non avere due integratori in competizione.
+
+\subsection{Allocazione con il nullo e scalatura}
+A ogni passo:
+\begin{enumerate}[nosep]
+  \item $\ttau_0 = (\HH^\top)^{+}\ff_{\mathrm{cmd}}$;
+  \item $\alpha^\star = \arg\min_\alpha \max_i |\tau_{0,i}+\alpha n_i|$:
+        funzione convessa lineare a tratti in una variabile, il cui minimo
+        sta in un'intersezione tra una retta a pendenza positiva e una a
+        pendenza negativa: si valutano le 16 intersezioni e si prende la
+        migliore (soluzione esatta; a parità si sceglie $|\alpha|$ minore).
+        Una prima versione con ricerca ternaria (40 iterazioni) aveva
+        un'imprecisione di circa $10^{-7}$ che rendeva i risultati sensibili
+        all'ordine delle operazioni;
+  \item $\ttau = \ttau_0+\alpha^\star\nn$; se
+        $\|\ttau\|_\infty > \tau_{\lim} = \theta\,\tau_{\max,0}$ si scala
+        tutto con
+        $\kappa = \tau_{\lim}/\|\ttau\|_\infty$.
+\end{enumerate}
+Essendo $\ff$ lineare in $\ttau$, la scalatura riduce il wrench del fattore
+$\kappa$ senza cambiarne la direzione, a differenza della saturazione ruota
+per ruota, che distorce il moto. Il limite $\tau_{\max,0}$ è un parametro
+in \si{N.m} (coppia a terra per ruota) da ricavare con prove di rampa su
+pavimento liscio; nelle prove $\tau_{\max,0}=\SI{10}{N.m}$.
+
+\subsection{Limite di accelerazione legato a $\theta$}
+Per ogni asse $k$ la capacità nominale $F_k$ è la massima forza (o coppia)
+pura lungo l'asse con $|\tau_i|\le\tau_{\max,0}$, calcolata una volta con
+la stessa allocazione. Il limite usato dal rate limiter è
+\begin{equation}
+  a_{\max,k} = \min\!\left(\theta\,\lambda_k\,\frac{F_k}{M_k},\ a_{\mathrm{cap},k}\right),
+\end{equation}
+con $\lambda=(1,\,0.7,\,0.8)$ (asse laterale più prudente) e
+$a_{\mathrm{cap}}=(1,\,1,\,2)$ pari ai limiti configurati nel firmware. Con
+i valori adottati $F=(394,\,394,\,280)$ (\si{N}, \si{N}, \si{N.m}), per cui
+su pavimento buono domina $a_{\mathrm{cap}}$ e il legame con $\theta$
+interviene solo quando $\theta$ scende.
+
+\paragraph{Limite di jerk.} Il rate limiter usa
+$a_{\mathrm{des}}=\operatorname{sign}(\Delta v)\min(a_{\max},\sqrt{2 j_{\max}|\Delta v|})$,
+che evita la sovraelongazione in velocità. Se il riferimento in ingresso è
+già una rampa ad accelerazione $a$ (come quello di un planner), questo
+limitatore la segue con uno scarto $\Delta v = a^2/(2j_{\max})$: con
+$a=\SI{1}{m/s^2}$ e $j_{\max}=\SI{2}{m/s^3}$ sono \SI{0.25}{m/s} di ritardo
+a ogni rampa. Nelle prime prove questo raddoppio dei limitatori era la
+causa principale del peggior inseguimento rispetto al firmware (che usa una
+sola rampa senza jerk). Il limite di jerk va quindi lasciato al planner e
+il limitatore interno deve garantire solo $a_{\max}(\theta)$:
+$j_{\max}=(20,\,20,\,40)$.
+
+\paragraph{Arrivo sul target.} Con passo discreto $T_s$ la formula sopra,
+vicino al target, chiede un'accelerazione che in un passo supera il target;
+il limitatore oscillava allora intorno al valore finale con $a_{\mathrm{ref}}$
+fino a \SI{0.2}{m/s^2}, cioè circa \SI{20}{N} di rumore nel feedforward
+$\hat M\bm{a}_{\mathrm{ref}}$ a robot fermo. La formula usata è
+$a_{\mathrm{des}}=\operatorname{sign}(\Delta v)\min(a_{\max},\sqrt{2 j_{\max}|\Delta v|},\,|\Delta v|/T_s)$,
+che arriva sul target senza oscillare. I risultati di questo documento
+sono calcolati con questa versione.
+
+\subsection{Controllore di corpo}
+In coordinate corpo il modello è
+\begin{equation}
+  \bm{M}\big(\dot{\vv} + \bm{c}(\vv)\big) = \ff - \bm{B}\vv,\qquad
+  \bm{c}(\vv) = [-\omega_z v_y,\ \omega_z v_x,\ 0]^\top ,
+\end{equation}
+con $\bm{M}=\operatorname{diag}(M,M,J)$. Il controllore è un PI per asse
+con feedforward e anti-windup per back-calculation sul wrench effettivamente
+erogato:
+\begin{align}
+  \ff_{\mathrm{ff}} &= \bm{M}\bm{a}_{\mathrm{ref}} + \bm{B}\vv_{\mathrm{ref}}
+                     + \bm{M}\bm{c}(\vv_{\mathrm{ref}}),\\
+  \ff_{\mathrm{cmd}} &= \ff_{\mathrm{ff}} + \bm{K}_p\bm{e} + \bm{I},
+     \qquad \bm{e} = \vv_{\mathrm{ref}}-\hat{\vv},\\
+  \dot{\bm{I}} &= \bm{K}_i\bm{e} + \bm{K}_{aw}\big(\HH^\top\ttau - \ff_{\mathrm{cmd}}\big).
+\end{align}
+Il termine di Coriolis nel feedforward evita che l'integrale debba
+compensare un disturbo proporzionale a $M\omega_z v$ nelle manovre
+combinate. I guadagni danno una banda di \SI{3}{rad/s} per asse
+($K_p=M_k\omega_c$, $T_i=4/\omega_c$, $K_{aw}=\omega_c$).
+
+\paragraph{Stima di velocità.} La stima $\hat{\vv}$ di Nav2 arriva in
+ritardo e a frequenza più bassa; tra due aggiornamenti è propagata con
+l'odometria delle ruote,
+$\hat{\vv}(t) = \hat{\vv}_{\mathrm{ult}} + \vv_{\mathrm{ruote}}(t) - \vv_{\mathrm{ruote}}(t_{\mathrm{stima}})$,
+dove $\vv_{\mathrm{ruote}}(t_{\mathrm{stima}})$ è interpolata da un buffer
+all'istante del timestamp della stima.
+
+\subsection{Anello di ruota e conversione in PWM}
+\label{sec:wheel}
+\begin{equation}
+  \tau_{\mathrm{cmd},i} = \operatorname{sat}_{\theta\tau_{\max,0}}\!\big(\tau_i + K_w(\omega_{\mathrm{ref},i}-\hat\omega_i)\big),\quad
+  \tau_{m,i} = \tau_{\mathrm{cmd},i} + \hat\tau_b(\hat\omega_i),\quad
+  \mathrm{PWM}_i = \frac{\tau_{m,i} + \hat b\,\omega_{\mathrm{ref},i}}{\hat a},
+  \label{eq:pwm}
+\end{equation}
+con $\bm{\omega}_{\mathrm{ref}}=\HH\vv_{\mathrm{ref}}$, attrito dei cuscinetti
+$\hat\tau_b$ identificato, legame motore affine
+$\tau_m = a\,\mathrm{PWM} - b\,\omega$ e $|\mathrm{PWM}|\le 0.9$ come nel
+firmware. La forza controelettromotrice è compensata sul
+\emph{riferimento} $\omega_{\mathrm{ref}}$, come fa il feedforward del
+firmware, e non sulla velocità misurata. Con parametri esatti la coppia
+applicata è
+\begin{equation}
+  \tau_{m,i} - \tau_b = \tau_{\mathrm{cmd},i} + b\,(\omega_{\mathrm{ref},i}-\omega_i)
+  + (\hat b - b)\,\omega_{\mathrm{ref},i},
+\end{equation}
+cioè resta lo smorzamento naturale del motore $b$, e un errore su $b$
+produce un termine limitato, legato al riferimento.
+
+\paragraph{Perché non sulla velocità misurata.} La scelta ovvia,
+$\mathrm{PWM} = (\tau_m + \hat b\,\hat\omega)/\hat a$, cancella lo smorzamento
+naturale e lascia un termine $(\hat b - b)\,\omega$: se la forza
+controelettromotrice vera è minore di quella stimata, è una retroazione
+positiva in velocità. Questo termine sta \emph{dopo} la saturazione a
+$\theta\tau_{\max,0}$, quindi non è limitato: sulla zona scivolosa, con
+$\theta=0.25$ e limite di \SI{2.5}{N.m}, a \SI{7}{rad/s} un errore del 20\%
+su $\omega_0$ vale circa \SI{7}{N.m}. L'analisi di sensitività lo ha
+mostrato: con $\omega_0$ vera più alta del 20\% il robot non riesce più a
+frenare e accelera fino a \SI{0.7}{m/s} mentre il riferimento chiede di
+tornare indietro, con errori di path di decine di centimetri
+(§\ref{sec:sens}, configurazione \code{full\_ts\_meas}).
+
+\paragraph{Guadagno di ruota.} Con la compensazione sulla misura serviva
+$K_w\approx a/\omega_0$ per restituire lo smorzamento cancellato; con la
+compensazione sul riferimento lo smorzamento naturale resta e
+$K_w=\SI{5}{N.m/(rad/s)}$ porta la rigidezza complessiva
+($K_w+b\approx\SI{10}{N.m/(rad/s)}$) al livello del firmware. Il prezzo è
+che il limite $\theta\tau_{\max,0}$ vale per la parte comandata: quando la
+ruota è più lenta del riferimento la coppia lo supera di
+$b(\omega_{\mathrm{ref}}-\omega)$, mentre quando la ruota slitta in avanti
+lo smorzamento riduce la coppia, che è il verso utile.
+
+\subsection{SlipMonitor e parametro $\theta$}
+L'indicatore è $\bm{e}_{\mathrm{slip}} = \vv_{\mathrm{ruote}}(t_{\mathrm{stima}}) - \hat{\vv}$,
+con modulo pesato $m=\|\bm{W}\bm{e}_{\mathrm{slip}}\|$,
+$\bm{W}=\operatorname{diag}(1,1,0.5)$, filtrato passa-basso
+($\tau_f=\SI{0.2}{s}$). Con isteresi ($m_{\mathrm{on}}=\SI{0.08}{m/s}$,
+$m_{\mathrm{off}}=\SI{0.04}{m/s}$) si dichiara lo slittamento e
+\begin{equation}
+  \dot\theta =
+  \begin{cases}
+    (\theta_{\min}-\theta)/\tau_{\mathrm{down}} & \text{slittamento},\\
+    (1-\theta)/\tau_{\mathrm{up}} & \text{altrimenti},
+  \end{cases}
+  \qquad \tau_{\mathrm{down}}=\SI{0.2}{s},\ \tau_{\mathrm{up}}=\SI{2}{s},\ \theta_{\min}=0.25 .
+\end{equation}
+$\tau_{\mathrm{up}}$ regola il compromesso tra slittamento e inseguimento:
+con \SI{4}{s} lo slittamento medio sulla zona scivolosa scende di circa il
+20\%, ma l'errore di path su quella zona quasi raddoppia.
+
+\subsection{Supervisore}
+Se la stima è più vecchia di \SI{0.2}{s}, $\theta$ viene congelato e il PI
+di corpo è escluso (restano feedforward e anello di ruota, con l'integrale
+mantenuto). Se manca il cmd\_vel per più di \SI{0.5}{s}, il riferimento va a
+zero con i limiti di accelerazione.
+
+\subsection{Scalatura $s$ e anello di posizione}
+\label{sec:scaling}
+La scalatura $s\in[0.3,1]$ scende quando l'allocazione satura
+($\dot s = -3(1-\kappa)$) e risale lentamente ($\tau=\SI{3}{s}$). Si
+provano due modi di usarla:
+\begin{description}[nosep]
+  \item[interna] il controllore insegue $s\,\vv_t$; l'anello di posizione
+        non lo sa e vede crescere l'errore di posa, che poi corregge
+        chiedendo di più;
+  \item[nell'anello esterno] $s$ è restituita all'anello di posizione, che
+        la usa come scalatura temporale del riferimento: il parametro di
+        percorso avanza con $\dot\sigma = s$ e il riferimento è
+        $\bm{p}_{\mathrm{ref}}(\sigma)$, $\vv_{\mathrm{nom}} = s\,\vv_{\mathrm{prof}}(\sigma)$.
+        Il controllore insegue $\vv_t$ senza riscalarlo. Il ritardo lungo il
+        percorso non si accumula come errore di posa, e l'anello di posizione
+        corregge solo l'errore geometrico.
+\end{description}
+
+\subsection{Divisione tra NUC e Raspberry}
+\label{sec:split}
+L'implementazione naturale lascia sul Raspberry ciò che deve essere veloce
+e vicino all'hardware, e porta il resto sulla NUC:
+\begin{itemize}[nosep]
+  \item \textbf{Raspberry} (\SI{500}{Hz}, ciclo a istante assoluto): lettura
+        e filtro degli encoder, anello di ruota P, compensazione di attrito e
+        forza controelettromotrice, conversione $\tau\to$PWM, saturazione a
+        $\theta\tau_{\max,0}$, watchdog (coppia nulla e frenatura se il
+        comando è più vecchio di qualche decina di ms);
+  \item \textbf{NUC} (\SI{100}{Hz}): generatore di riferimento e anello di
+        posizione, rate limiter, PI di corpo, allocazione, SlipMonitor,
+        supervisore;
+  \item \textbf{collegamento}: NUC$\to$Raspberry
+        $(\tau_i,\ \omega_{\mathrm{ref},i},\ \theta)$; Raspberry$\to$NUC le
+        $\hat\omega_i$ con il loro istante di campionamento.
+\end{itemize}
+Nel simulatore la latenza è \SI{2}{ms} per verso e le $\hat\omega_i$ sono
+inviate ogni \SI{5}{ms}; la sensitività alla latenza è valutata in
+§\ref{sec:sens}.
+
+%==========================================================================
+\section{Simulatore}
+
+Lo script \code{mecanum\_sim.py} (Python/NumPy) implementa impianto,
+sensori e attuatori, stima, anello di posizione, il controllore proposto e
+la replica del firmware attuale; l'impianto è integrato a \SI{5}{kHz}.
+
+\subsection{Impianto}
+\begin{itemize}
+  \item \textbf{Corpo}: planare a 3 gradi di libertà con termini di
+  Coriolis e smorzamento viscoso.
+  \item \textbf{Contatto mecanum}: lo slittamento della ruota $i$ è la
+  velocità relativa lungo l'asse del rullo a contatto,
+  $s_i = \bm{d}_i\cdot\bm{v}_{c,i} - \omega_i r/\sqrt2$. La forza
+  trasmessa è lungo $\bm{d}_i$,
+  \begin{equation}
+    F_i = -\mu_{\mathrm{eff}}N_i\tanh(s_i/v_s),\qquad
+    \mu_{\mathrm{eff}} = \mu(x,y)\big(k + (1-k)e^{-(|s_i|/v_{\mathrm{str}})^2}\big),
+  \end{equation}
+  con $k=0.8$ (caduta da statico a dinamico), $v_s=\SI{0.02}{m/s}$,
+  $v_{\mathrm{str}}=\SI{0.08}{m/s}$; in direzione ortogonale il rullo è
+  libero (solo una piccola resistenza viscosa). $N_i=Mg/4$.
+  \item \textbf{Ruota e motore}:
+  $J_w\dot\omega_i = a\,\mathrm{PWM}_i - b\,\omega_i - \tau_b(\omega_i) - rF_i/\sqrt2$.
+  \item \textbf{Aderenza}: mappa $\mu(x,y)$ valutata nella posizione di ogni
+  ruota; pavimento con $\mu=0.6$ e una zona con $\mu=0.1$ per
+  $x\in[-1.5,\,0.9]$\,m.
+\end{itemize}
+
+\subsection{Sensori, attuatori e collegamenti}
+Per tutti i controllori: encoder quantizzati a 2080 conteggi/giro e
+aggiornati ogni \SI{8}{ms}, filtro Butterworth come nel firmware, PWM
+mantenuto per \SI{10}{ms} e troncato all'1\%. Per il controllore proposto
+anche la latenza NUC--Raspberry di §\ref{sec:split}. La stima di Nav2 è la
+velocità vera più rumore ($\sigma = 0.01,\,0.01,\,\SI{0.02}{}$), a
+\SI{30}{Hz} con \SI{40}{ms} di ritardo; tra 15.3 e \SI{15.9}{s} manca del
+tutto. \emph{La stima è indipendente dalle ruote} (vedi~§\ref{sec:open}).
+
+\subsection{Riferimento e anello di posizione}
+Il profilo nominale è il comando a gradini filtrato da un rate limiter con
+i limiti nominali ($a_{\mathrm{cap}}$, jerk $2,\,2,\,\SI{4}{}$), come farebbe
+il planner, calcolato una volta su una griglia fine nel parametro di
+percorso $\sigma$ e integrato in una posa $\bm{p}_{\mathrm{prof}}(\sigma)$:
+la geometria del percorso è la stessa per tutte le configurazioni. L'anello
+di posizione, a \SI{20}{Hz}, invia
+\begin{equation}
+  \vv_t = \vv_{\mathrm{nom}} + \operatorname{sat}\big(\bm{K}_{\mathrm{pos}}\,\bm{R}^\top(\bm{p}_{\mathrm{ref}}-\bm{p})\big),
+  \qquad \bm{K}_{\mathrm{pos}} = \operatorname{diag}(1,1,1)\ \si{s^{-1}},
+\end{equation}
+con posa misurata rumorosa (\SI{5}{mm}, \SI{5}{mrad}), $\sigma = t$ oppure
+$\dot\sigma = s$ (§\ref{sec:scaling}).
+
+\subsection{Errori geometrici sul percorso}
+Oltre agli errori nel tempo si misurano errori \emph{geometrici},
+indipendenti da quando il robot passa: per ogni istante, la distanza dal
+punto più vicino del percorso di riferimento e l'errore di orientamento
+in quel punto. La ricerca è limitata a $\pm\SI{4}{s}$ attorno all'istante
+corrente e, dove il percorso si incrocia o si sovrappone (avanti e indietro,
+rotazioni), una piccola penalità sullo scarto temporale (\SI{1}{s} pari a
+\SI{10}{cm}) sceglie il tratto coerente nel tempo.
+
+\subsection{Errore di velocità}
+L'errore di velocità è misurato rispetto a ciò che l'anello interno deve
+inseguire, cioè il target scalato $s_{\mathrm{in}}\vv_t$: $\vv_t$ è il
+cmd\_vel dell'anello di posizione e $s_{\mathrm{in}}$ la scalatura applicata
+dentro il controllore ($s$ per \code{full\_s}, 1 altrimenti; in
+\code{full\_ts} la scalatura è già in $\vv_t$). Il target contiene i
+gradini del cmd\_vel a \SI{20}{Hz} e le correzioni dell'anello di
+posizione, quindi l'errore non va mai a zero. Sulla zona scivolosa il
+target può non essere realizzabile, per cui si riporta anche il valore sul
+solo pavimento buono.
+
+\subsection{Parametri}
+\begin{table}[H]
+\centering
+\caption{Parametri della simulazione. D: dai driver; I: ipotizzato; T: taratura.}
+\label{tab:par}
+\small
+\begin{tabular}{llll}
+\toprule
+Grandezza & Valore & Fonte & Note\\
+\midrule
+raggio ruota $r$ & \SI{0.1016}{m} & D & \code{driver.h}\\
+$l_x+l_y$ & \SI{0.71}{m} & D & ripartizione $0.355/0.355$ ipotizzata\\
+massa $M$ & \SI{150}{kg} & I & URDF con valori segnaposto\\
+inerzia di imbardata $J$ & \SI{18}{kg.m^2} & I & \\
+inerzia ruota $J_w$ & \SI{0.05}{kg.m^2} & I & riportata alla ruota\\
+coppia di stallo $a$ (PWM $=1$) & \SI{40}{N.m} & I & \\
+velocità a vuoto $\omega_0=a/b$ & \SI{7.1}{rad/s} & D & da $k_{\mathrm{ff}}=14$ \%PWM/(rad/s)\\
+PWM massimo & 0.9 & D & \code{max\_output = 90}\\
+encoder & 2080 cont./giro, \SI{8}{ms} & D & \\
+PWM software & \SI{10}{ms}, 1\% & D & \code{softPwm}, range 100\\
+$a_{\mathrm{cap}}$ & \SI{1}{m/s^2}, \SI{2}{rad/s^2} & D & \code{pin\_config.h}\\
+$\tau_{\max,0}$ & \SI{10}{N.m} & I & da prova di rampa\\
+$K_w$ & \SI{5}{N.m/(rad/s)} & T & $\approx a/\omega_0$\\
+$\omega_c$ (corpo) & \SI{3}{rad/s} & T & \\
+$\tau_{\mathrm{up}}$ & \SI{2}{s} & T & \\
+latenza NUC--Raspberry & \SI{2}{ms}, telemetria \SI{5}{ms} & I & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Scenario e configurazioni}
+\begin{itemize}[nosep]
+  \item 0--\SI{8}{s}, sulla zona scivolosa: avanti e indietro
+        (\SI{0.4}{m/s}), laterale (\SI{0.3}{m/s}), rotazione con
+        avanzamento ($\omega_z=\pm\SI{0.4}{rad/s}$);
+  \item 8--\SI{13}{s}: uscita sul pavimento buono a \SI{0.4}{m/s};
+  \item 13--\SI{21}{s}: le stesse manovre sul pavimento buono, con il buco
+        di stima;
+  \item 21--\SI{23}{s}: fermo.
+\end{itemize}
+\begin{description}[nosep]
+  \item[\code{fw}] firmware attuale, ciclo reale;
+  \item[\code{fw\_nom}] firmware attuale, ciclo nominale di \SI{2}{ms};
+  \item[\code{clip}] controllore proposto con pseudoinversa e saturazione
+        ruota per ruota, $\theta=1$;
+  \item[\code{full}] nullo + $\kappa$ + $\theta$ adattivo;
+  \item[\code{full\_s}] come \code{full}, con scalatura $s$ interna;
+  \item[\code{full\_ts}] come \code{full}, con $s$ nell'anello esterno;
+  \item[\code{full\_ts\_meas}] come \code{full\_ts}, con la forza
+        controelettromotrice compensata sulla velocità misurata
+        (§\ref{sec:wheel}); solo per confronto.
+\end{description}
+
+%==========================================================================
+\section{Risultati nominali}
+
+\begin{table}[H]
+\centering
+\caption{Metriche sullo scenario completo (\SI{23}{s}). ``Scivoloso'':
+istanti con almeno una ruota sulla zona a $\mu=0.1$; ``buono'': tutte le
+ruote sul pavimento buono e $t\ge\SI{13}{s}$. \code{\dots\_meas}:
+\code{full\_ts\_meas}. Le figure seguenti non riportano
+\code{full\_ts\_meas}, che in condizioni nominali è quasi sovrapposto a
+\code{full\_ts}.}
+\label{tab:res}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccccccc}
+\toprule
+ & \code{fw} & \code{fw\_nom} & \code{clip} & \code{full} & \code{full\_s} & \code{full\_ts} & \code{\dots\_meas}\\
+\midrule
+slittamento medio, scivoloso [m/s] & 0.037 & 0.034 & 0.042 & 0.025 & 0.024 & \textbf{0.023} & 0.024\\
+slittamento max, scivoloso [m/s] & 0.295 & 0.280 & 0.339 & \textbf{0.183} & 0.193 & 0.197 & 0.200\\
+err. vel. vs target scal. [m/s] & 0.082 & 0.083 & \textbf{0.075} & 0.157 & 0.115 & 0.107 & 0.110\\
+\quad pavimento buono & 0.033 & 0.040 & 0.027 & 0.027 & 0.027 & \textbf{0.025} & 0.032\\
+\quad zona scivolosa & 0.115 & 0.115 & \textbf{0.107} & 0.229 & 0.167 & 0.150 & 0.154\\
+errore di path RMS [cm] & 2.3 & 2.2 & 2.1 & 3.0 & 1.9 & \textbf{1.6} & 1.7\\
+errore di path max [cm] & 10.0 & 9.5 & 9.2 & 12.3 & 8.7 & 7.5 & \textbf{7.0}\\
+errore di path RMS, scivoloso [cm] & 3.3 & 3.1 & 3.0 & 4.3 & 2.7 & \textbf{2.2} & 2.4\\
+errore di path RMS, buono [cm] & 0.7 & 0.7 & 0.9 & 0.6 & 0.6 & \textbf{0.5} & 0.7\\
+errore di orientamento RMS [$^\circ$] & 0.64 & 0.57 & 0.82 & 1.90 & 0.92 & \textbf{0.56} & 0.66\\
+errore di orientamento max [$^\circ$] & 2.8 & 2.4 & 2.9 & 15.5 & 8.1 & \textbf{2.2} & 2.5\\
+deviazione temporale max [cm] & 14.9 & 14.6 & \textbf{13.9} & 31.7 & 27.1 & 26.2 & 25.9\\
+ritardo sul percorso [s] & 0 & 0 & 0 & 0 & 0 & 0.81 & 0.73\\
+frazione di tempo con $\kappa<1$ & -- & -- & 0.002 & 0.037 & 0.024 & 0.025 & 0.021\\
+allarme slittamento, buono & -- & -- & 0 & 0 & 0 & 0 & 0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{nom/confronto_tempo.png}
+\caption{Andamenti nel tempo. Sinistra: velocità vere (continue) e
+$\vv_{\mathrm{ref}}$ (punteggiate) con il profilo nominale (tratteggio nero),
+slittamento medio delle ruote. Destra: $\theta$, $\kappa$, indicatore $m$
+filtrato con le soglie di isteresi, $\mu$ medio sotto le ruote.}
+\label{fig:time}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{nom/errore_path.png}
+\caption{Errori geometrici sul percorso: distanza dal percorso e errore di
+orientamento; in azzurro la zona scivolosa.}
+\label{fig:path}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{nom/traiettoria.png}
+\caption{Traiettorie nel mondo; in azzurro la zona con $\mu=0.1$.}
+\label{fig:traj}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{nom/coppie.png}
+\caption{Coppie a terra effettive per ruota e, per il controllore proposto,
+limite $\pm\theta\tau_{\max,0}$.}
+\label{fig:tau}
+\end{figure}
+
+\subsection{Discussione}
+
+\paragraph{Pavimento buono.} Firmware e controllore proposto sono
+equivalenti: errore di velocità rispetto al target scalato
+0.025--\SI{0.027}{m/s} (firmware 0.033), errore di path
+5--\SI{9}{mm}, nessun falso allarme dello SlipMonitor. Questo risultato
+richiede le due correzioni descritte in §4: un solo limitatore di jerk e
+uno smorzamento di ruota paragonabile a quello del firmware.
+
+\paragraph{Zona scivolosa: slittamento.} Rispetto al firmware il
+controllore con $\theta$ adattivo riduce lo slittamento medio da 0.037 a
+0.023--\SI{0.025}{m/s} e quello massimo da 0.30 a
+0.18--\SI{0.20}{m/s}. La configurazione \code{clip} ($\theta=1$) slitta più
+del firmware: senza adattamento il limite di coppia di \SI{10}{N.m} è ben
+sopra quello che il pavimento a $\mu=0.1$ può trasmettere (circa
+\SI{2.6}{N.m} per ruota, \SI{2.1}{N.m} in strisciamento), quindi né la
+saturazione né la scalatura intervengono e il PI di corpo insiste finché le
+ruote slittano.
+
+\paragraph{Zona scivolosa: geometria.} Con il solo $\theta$ adattivo
+(\code{full}) il robot rallenta ma l'anello di posizione continua a far
+avanzare il riferimento: l'errore di posa si accumula e la correzione
+successiva produce errori geometrici maggiori del firmware (orientamento
+fino a \SI{16}{\degree}). La scalatura interna (\code{full\_s}) attenua il
+problema. Usata nell'anello esterno (\code{full\_ts}), la scalatura dà
+l'errore geometrico più basso tra le configurazioni con $\theta$ unico: \SI{1.6}{cm} RMS
+e \SI{7.5}{cm} max contro 2.3 e \SI{10}{cm} del firmware, orientamento
+\SI{0.56}{\degree} RMS e \SI{2.2}{\degree} max contro 0.64 e
+\SI{2.8}{\degree}. Il prezzo è il ritardo sul percorso, \SI{0.81}{s} su
+\SI{21}{s} di manovre. La deviazione \emph{temporale} resta più alta del
+firmware, ma per un anello di posizionamento conta l'errore geometrico.
+
+\paragraph{Errore di velocità sull'intera prova.} Rispetto al target
+scalato il controllore proposto ha un errore complessivo più alto del
+firmware (0.11--\SI{0.16}{m/s} contro \SI{0.08}{m/s}). La differenza nasce
+sulla zona scivolosa (0.15--\SI{0.23}{m/s} contro \SI{0.115}{m/s}), dove $\theta$ riduce volutamente la coppia sotto
+quella necessaria a seguire il target: il robot rallenta invece di
+slittare, e l'errore di velocità è il rovescio dello slittamento minore. La
+scalatura riduce questo scarto (\code{full} 0.157, \code{full\_s} 0.115,
+\code{full\_ts} 0.107) perché abbassa il target stesso. Sul pavimento buono
+l'errore è uguale o minore di quello del firmware.
+
+\paragraph{Compensazione della forza controelettromotrice.} In condizioni
+nominali le due varianti (\code{full\_ts} e \code{full\_ts\_meas}) sono
+quasi equivalenti; la differenza emerge con gli errori di modello
+(§\ref{sec:sens}).
+
+\paragraph{Ciclo reale del firmware.} Il ciclo irregolare (\code{fw}
+contro \code{fw\_nom}) costa poco: circa il 10\% di slittamento in più,
+dovuto all'accelerazione doppia della rampa.
+
+%==========================================================================
+\section{Una sola ruota con aderenza ridotta}
+\label{sec:onewheel}
+Ruota anteriore sinistra (FL) con $\mu$ pari al 10\% e al 5\% di quello del
+pavimento ($0.06$ e $0.03$) per tutta la prova, senza zona scivolosa; è il
+caso di una ruota usurata, sporca o su una macchia d'olio. Stesso
+scenario e stessi controllori.
+
+\begin{table}[H]
+\centering
+\caption{Ruota FL con aderenza ridotta per tutta la prova. Lo
+slittamento e l'errore di velocità sono su tutta la prova.}
+\label{tab:onewheel}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llccccc}
+\toprule
+ & $\mu_{FL}/\mu$ & \code{fw} & \code{clip} & \code{full} & \code{full\_s} & \code{full\_ts}\\
+\midrule
+slittamento medio FL [cm/s] & 1 & 0.2 & 0.2 & 0.2 & 0.2 & 0.2\\
+ & 0.10 & \textbf{1.7} & 1.9 & 1.9 & 1.9 & 1.9\\
+ & 0.05 & \textbf{2.4} & 2.7 & 2.7 & 2.7 & 2.7\\
+slittamento max FL [cm/s] & 0.10 & 12.5 & \textbf{11.6} & 11.8 & 11.8 & 11.8\\
+ & 0.05 & 15.2 & 14.9 & \textbf{13.7} & \textbf{13.7} & \textbf{13.7}\\
+errore di velocità vs target [cm/s] & 1 & 3.3 & \textbf{2.3} & \textbf{2.3} & \textbf{2.3} & \textbf{2.3}\\
+ & 0.10 & 4.3 & \textbf{3.2} & \textbf{3.2} & \textbf{3.2} & \textbf{3.2}\\
+ & 0.05 & 4.8 & \textbf{3.7} & \textbf{3.7} & \textbf{3.7} & \textbf{3.7}\\
+errore di path RMS / max [cm] & 1 & 0.6 / 2.9 & 0.4 / 1.9 & 0.4 / 1.9 & 0.4 / 1.9 & 0.4 / 1.9\\
+ & 0.10 & 0.8 / 3.4 & 0.6 / 2.4 & 0.6 / 2.5 & 0.6 / 2.5 & 0.6 / 2.5\\
+ & 0.05 & 0.9 / 3.7 & 0.7 / 2.7 & 0.7 / 2.7 & 0.7 / 2.7 & 0.7 / 2.7\\
+errore di orient. RMS / max [$^\circ$] & 1 & 0.31 / 1.4 & 0.33 / 1.7 & 0.32 / 1.6 & 0.32 / 1.6 & 0.32 / 1.6\\
+ & 0.10 & 0.52 / 1.4 & 0.53 / 1.7 & 0.54 / 1.6 & 0.54 / 1.6 & 0.54 / 1.6\\
+ & 0.05 & 0.67 / 1.6 & 0.68 / 1.7 & 0.68 / 1.8 & 0.68 / 1.8 & 0.68 / 1.8\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{La ridondanza assorbe la ruota debole.} Con quattro ruote per
+tre gradi di libertà, quando FL non trasmette coppia le altre tre
+coprono, perché l'anello di ruota le spinge a seguire $\omega_{\mathrm{ref}}$.
+L'effetto sulla traiettoria è piccolo per tutti i controllori: errore di
+path sotto \SI{1}{cm} RMS e \SI{4}{cm} max, orientamento sotto
+\SI{0.7}{\degree} RMS. La ruota FL slitta (in media 2--\SI{3}{cm/s}, fino
+a \SI{15}{cm/s} nelle accelerazioni), le altre no.
+
+\paragraph{Lo SlipMonitor non vede lo slittamento di una ruota.} In
+tutte le prove $\theta$ resta a 1 e \code{full}, \code{full\_s} e
+\code{full\_ts} coincidono con \code{clip}. L'indicatore filtrato $m$
+arriva a \SI{0.056}{m/s} con FL al 5\%, sotto la soglia di
+\SI{0.08}{m/s}. Il motivo è strutturale: $\bm{e}_{\mathrm{slip}}$ è
+calcolato a livello di corpo, con la pseudoinversa che media le quattro
+ruote, e la parte dello slittamento lungo il vettore nullo $\bm{n}$
+(un quarto dell'energia per una ruota sola) sparisce del tutto. Abbassare
+la soglia non servirebbe: $\theta$ è unico e ridurrebbe la coppia di tutte
+le ruote, comprese le tre che hanno aderenza.
+
+\paragraph{Un indicatore per ruota.} La componente delle velocità di ruota
+lungo il nullo, $\bm{n}^\top\bm{\omega}$, è nulla per qualunque moto rigido
+senza slittamento e non richiede la stima di Nav2. Calcolata sugli
+slittamenti veri della simulazione, $|\bm{n}^\top\bm{s}|$ vale al massimo
+\SI{0.003}{m/s} con tutte le ruote buone e 0.05--\SI{0.06}{m/s} con FL al
+10--5\%, cioè 15--20 volte di più. Insieme al residuo per ruota
+$\bm{\omega}-\HH\hat{\vv}$, permetterebbe un $\theta_i$ per ruota nei limiti
+dell'allocazione minimax. Due cautele: la quantizzazione degli encoder
+(circa \SI{0.38}{rad/s}, cioè \SI{2.7}{cm/s} al contatto) è dello stesso
+ordine del segnale e richiede di stimare la velocità su una finestra più
+lunga; e la differenza di raggio tra le ruote produce un $\bm{n}^\top\bm{\omega}$
+proporzionale alla velocità, da calibrare. La sezione seguente implementa
+il residuo per ruota.
+
+%==========================================================================
+\section{$\theta$ per ruota}
+\label{sec:perwheel}
+
+\subsection{Schema}
+Il residuo per ruota, espresso come velocità di strisciamento al contatto,
+\begin{equation}
+  \hat s_i = \frac{r}{\sqrt2}\big(\omega_i(t_{\mathrm{stamp}}) - (\HH\hat{\vv})_i\big),
+\end{equation}
+usa le velocità delle ruote all'istante della stima, come
+$\bm{e}_{\mathrm{slip}}$. Ogni ruota ha il suo indicatore $m_i=|\hat s_i|$
+filtrato ($\tau_f=\SI{0.2}{s}$), la sua isteresi
+($m_{\mathrm{on}}=\SI{0.05}{m/s}$, $m_{\mathrm{off}}=\SI{0.025}{m/s}$) e il
+suo $\theta_i$ con la stessa dinamica dello SlipMonitor ma minimo
+$\theta_{\min}=0.1$. Con un $\theta_i$ diverso per ruota cambiano due cose:
+\begin{itemize}[nosep]
+  \item l'allocazione minimax diventa pesata,
+        \[
+          \alpha^\star=\arg\min_\alpha\max_i\frac{|\tau_{0,i}+\alpha n_i|}{\theta_i\tau_{\max,0}},
+          \qquad
+          \kappa=\min\Big(1,\ \Big[\max_i\frac{|\tau_i|}{\theta_i\tau_{\max,0}}\Big]^{-1}\Big),
+        \]
+        e il vettore nullo sposta la coppia dalle ruote limitate alle altre;
+  \item il limite di accelerazione del rate limiter è ricalcolato dalla
+        capacità per asse con i limiti per ruota, invece di scalare con un
+        unico $\theta$.
+\end{itemize}
+Sul pavimento buono l'indicatore per ruota resta sotto \SI{0.025}{m/s}, la
+metà della soglia; non ci sono falsi allarmi. Le configurazioni sono
+\code{full\_ts\_w} (con $s$ nell'anello esterno) e \code{full\_w} (senza).
+
+\subsection{Risultati}
+\begin{table}[H]
+\centering
+\caption{$\theta$ per ruota. A sinistra lo scenario standard con la zona a
+$\mu=0.1$; a destra la ruota FL al 5\% per tutta la prova.}
+\label{tab:perwheel}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccc|ccc}
+\toprule
+ & \multicolumn{3}{c|}{zona scivolosa} & \multicolumn{3}{c}{FL al 5\%}\\
+ & \code{fw} & \code{full\_ts} & \code{full\_ts\_w} & \code{fw} & \code{full\_ts} & \code{full\_ts\_w}\\
+\midrule
+slittamento medio [cm/s] & 3.7 & 2.3 & \textbf{1.8} & 0.8 & 0.9 & \textbf{0.7}\\
+slittamento max [cm/s] & 29.5 & \textbf{19.7} & 20.0 & 15.2 & 13.7 & \textbf{12.3}\\
+errore di velocità vs target [cm/s] & 11.5 & 15.0 & \textbf{5.2} & 4.8 & 3.7 & \textbf{3.3}\\
+errore di path RMS [cm] & 2.3 & 1.6 & \textbf{1.1} & 0.9 & 0.7 & \textbf{0.6}\\
+errore di path max [cm] & 10.0 & 7.5 & \textbf{5.2} & 3.7 & 2.7 & \textbf{2.6}\\
+errore di orient. RMS [$^\circ$] & 0.64 & 0.56 & \textbf{0.30} & 0.67 & 0.68 & \textbf{0.55}\\
+errore di orient. max [$^\circ$] & 2.8 & 2.2 & \textbf{1.4} & \textbf{1.6} & 1.8 & 1.7\\
+ritardo sul percorso [s] & 0 & 0.81 & 2.18 & 0 & 0 & 0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{pw/coppie.png}
+\caption{Zona scivolosa: coppie a terra e limiti $\pm\theta_i\tau_{\max,0}$
+(tratteggio, colore della ruota). Con $\theta$ per ruota ogni ruota
+viene limitata solo quando slitta, e le ruote entrano ed escono dalla zona
+in tempi diversi.}
+\label{fig:pw_tau}
+\end{figure}
+
+\paragraph{Zona scivolosa.} Il $\theta$ per ruota migliora tutte le
+metriche geometriche rispetto a \code{full\_ts}: errore di path 1.1 contro
+\SI{1.6}{cm} RMS e 5.2 contro \SI{7.5}{cm} max, orientamento 0.30 contro
+\SI{0.56}{\degree} RMS. Lo slittamento medio scende da 2.3 a
+\SI{1.8}{cm/s}; quello massimo resta simile (20 contro \SI{29.5}{cm/s} del
+firmware). Il prezzo è il tempo: il ritardo sul percorso passa da
+0.8 a \SI{2.2}{s}, perché i limiti più bassi ($\theta_{\min}=0.1$ contro
+0.25) fanno scendere di più la scalatura. L'errore di velocità rispetto al
+target scalato scende a \SI{5.2}{cm/s} perché ora il target rallenta abbastanza
+da essere realizzabile. Due controprove:
+\begin{itemize}[nosep]
+  \item abbassare a 0.1 il minimo del $\theta$ unico non dà lo stesso
+        risultato: lo slittamento medio scende a \SI{2.0}{cm/s}, ma
+        l'errore di path sale a 1.9 RMS e \SI{9.5}{cm} max. Conta il fatto di
+        limitare solo le ruote che slittano;
+  \item senza scalatura nell'anello esterno (\code{full\_w}) il $\theta$
+        per ruota peggiora: errore di path 3.9 contro \SI{3.0}{cm} RMS di
+        \code{full}, slittamento 3.3 contro \SI{2.5}{cm/s}. Limiti più bassi
+        senza rallentare il riferimento accumulano errore di posa.
+\end{itemize}
+
+\paragraph{Una ruota debole.} L'indicatore riconosce la ruota FL
+($\theta_{FL}$ fino a circa 0.1) e lascia le altre a 1. Il guadagno è
+piccolo per una ragione fisica: la ruota FL al 5\% trasmette al massimo
+circa \SI{0.8}{N.m}, e la coppia in più non arriva comunque a terra. Il
+carico passa alle altre ruote anche senza allocazione pesata, come si vede
+nel firmware. Resta un picco di slittamento all'inizio di ogni
+accelerazione, prima che l'indicatore filtrato superi la soglia.
+
+%==========================================================================
+\section{Quanto lo slittamento porta fuori percorso}
+\label{sec:offpath}
+Per separare l'effetto dello slittamento dagli altri errori si ripete ogni
+prova su un pavimento uniforme a $\mu=0.6$ e si sottrae. Si riporta anche
+la stessa prova senza anello di posizione: il robot esegue il profilo di
+velocità e la deriva misura l'effetto dello slittamento che, con
+l'anello, la localizzazione deve vedere e correggere.
+
+\begin{table}[H]
+\centering
+\caption{Errore di path dovuto allo slittamento: differenza rispetto al
+pavimento uniforme, RMS / max [cm]. ``Deriva finale'': distanza dalla posa
+finale di riferimento senza anello di posizione [cm].}
+\label{tab:offpath}
+\small
+\begin{tabular}{llccc}
+\toprule
+ & & \code{fw} & \code{full\_ts} & \code{full\_ts\_w}\\
+\midrule
+con anello di posizione & zona scivolosa & 1.7 / 7.1 & 1.2 / 5.6 & \textbf{0.8 / 3.3}\\
+ & FL al 10\% & \textbf{0.2 / 0.5} & 0.2 / 0.5 & \textbf{0.2 / 0.5}\\
+ & FL al 5\% & 0.3 / 0.8 & 0.4 / 0.7 & \textbf{0.3 / 0.7}\\
+\midrule
+senza anello di posizione & zona scivolosa & 6.9 / 12.3 & \textbf{4.4 / 8.3} & 7.5 / 13.0\\
+ & FL al 10\% & \textbf{2.4 / 3.8} & 3.2 / 5.7 & 3.0 / 5.5\\
+ & FL al 5\% & \textbf{4.6 / 7.6} & 5.4 / 10.1 & 5.3 / 10.2\\
+\midrule
+deriva finale senza anello & pavimento uniforme & 4.6 & \textbf{1.2} & \textbf{1.2}\\
+ & zona scivolosa & 16.9 & \textbf{4.1} & 13.0\\
+ & FL al 5\% & 11.9 & 9.7 & \textbf{9.4}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Con l'anello di posizione,} che è il caso d'uso, lo slittamento
+sulla zona a $\mu=0.1$ aggiunge 0.8--\SI{1.7}{cm} RMS e 3--\SI{7}{cm} al
+massimo, con il $\theta$ per ruota al livello più basso. Una ruota debole
+aggiunge meno di \SI{1}{cm} per tutti i controllori. Questi numeri
+presuppongono una localizzazione indipendente dalle ruote, che è il caso
+di Nav2 su Azrael, dove gli encoder pesano pochissimo (§\ref{sec:open}).
+
+\paragraph{Senza anello di posizione} la distanza dalla posa finale
+inganna: lo scenario va e torna, e gli errori di una traslazione possono
+compensarsi con quelli della traslazione opposta. È ciò che accade a
+\code{full\_ts} sulla zona scivolosa: l'errore laterale accumulato andando
+a sinistra si compensa in buona parte al ritorno (deriva finale
+\SI{4}{cm}), mentre con il $\theta$ per ruota resta (\SI{13}{cm}). Lo
+scostamento massimo durante la prova è invece simile, 14--\SI{17}{cm}. Una
+misura che non si compensa è la somma degli scostamenti accumulati in
+ogni secondo di prova (tabella~\ref{tab:drift}); al netto del pavimento
+uniforme, lo slittamento sulla zona aggiunge circa \SI{36}{cm} per il
+firmware, 43 per \code{full\_ts} e 26 per \code{full\_ts\_w}: anche senza
+anello il $\theta$ per ruota è il migliore.
+
+\begin{table}[H]
+\centering
+\caption{Senza anello di posizione: somma degli scostamenti accumulati in
+ciascun secondo di prova [cm] (non si compensano tra manovre opposte). Tra
+parentesi la differenza rispetto al pavimento uniforme. \code{\_d}:
+limitatore direzionale.}
+\label{tab:drift}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccccc}
+\toprule
+ & \code{fw} & \code{full\_ts} & \code{full\_ts\_d} & \code{full\_ts\_w} & \code{full\_ts\_wd}\\
+\midrule
+pavimento uniforme & 48.0 & 30.8 & 31.0 & 30.8 & 31.0\\
+zona scivolosa & 83.8 (+35.8) & 73.6 (+42.8) & 74.5 (+43.5) & \textbf{57.0 (+26.2)} & 57.5 (+26.5)\\
+FL al 10\% & 60.9 (+12.9) & 42.2 (+11.4) & 41.8 (+10.8) & 41.3 (+10.5) & \textbf{40.9 (+9.9)}\\
+FL al 5\% & 69.1 (+21.1) & 50.3 (+19.5) & 50.0 (+19.0) & 47.8 (+17.0) & \textbf{47.2 (+16.2)}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Limitatore direzionale.} Si è provato anche un rate limiter
+che conserva la direzione del vettore velocità: un unico fattore per i tre
+assi, così $\vv_{\mathrm{ref}}$ si muove in linea retta verso il target e
+gli assi arrivano insieme. Non cambia in modo apprezzabile né la deriva
+senza anello (tabella~\ref{tab:drift}) né l'errore con l'anello (sulla zona
+scivolosa \code{full\_ts\_wd} ha 1.2 contro \SI{1.1}{cm} RMS di
+\code{full\_ts\_w}). Si mantiene il limitatore per asse, più semplice.
+
+%==========================================================================
+\section{Sensitività agli errori di modello}
+\label{sec:sens}
+
+L'impianto simulato è perturbato mentre i controllori restano tarati sui
+valori nominali. Si confrontano il firmware (\code{fw}), il controllore con
+il solo $\theta$ adattivo (\code{full}), quello con la scalatura
+nell'anello esterno (\code{full\_ts}), la sua variante con la forza
+controelettromotrice compensata sulla velocità misurata
+(\code{full\_ts\_meas}) e quella con $\theta$ per ruota
+(\code{full\_ts\_w}, §\ref{sec:perwheel}). Lo script è \code{mecanum\_sensitivity.py}; i
+risultati completi sono in \code{figs/sens/sensitivita.csv}.
+
+\paragraph{Parametri e intervalli.} Fattori sul valore nominale:
+massa $M$ ($0.7$--$1.4$), inerzia $J$ ($0.5$--$2$), coppia del motore $a$
+($0.7$--$1.4$), velocità a vuoto $\omega_0$, cioè forza
+controelettromotrice ($0.8$--$1.2$), attrito dei cuscinetti ($0$--$3$),
+smorzamento di corpo $B$ ($0.25$--$4$), inerzia della ruota $J_w$
+($0.5$--$2$), raggio della ruota $r$ ($0.97$--$1.03$, usura e
+schiacciamento), $l_x+l_y$ ($0.95$--$1.05$). Valori assoluti: aderenza del
+pavimento buono $\mu$ ($0.35$--$1$, nominale $0.6$), ritardo della stima
+($0.01$--\SI{0.16}{s}, nominale \SI{0.04}{s}), latenza NUC--Raspberry
+($0$--\SI{20}{ms}, nominale \SI{2}{ms}). Prima un parametro alla volta
+(quattro livelli ciascuno), poi un Monte Carlo con 40 impianti in cui tutti
+i parametri sono estratti insieme negli stessi intervalli (gli stessi 40
+impianti per tutti i controllori).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{sens/oat_errore_path_RMS.png}
+\caption{Errore di path RMS al variare di un parametro alla volta (linea
+tratteggiata: valore nominale).}
+\label{fig:oat_path}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{sens/oat_slip_medio_scivoloso.png}
+\caption{Slittamento medio sulla zona scivolosa al variare di un parametro
+alla volta.}
+\label{fig:oat_slip}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{sens/montecarlo.png}
+\caption{Monte Carlo: 40 impianti con tutti i parametri perturbati insieme;
+la stella è il caso nominale.}
+\label{fig:mc}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Monte Carlo (40 impianti): mediana / 90° percentile / massimo.
+Il ritardo sul percorso è calcolato a parte sugli stessi impianti.}
+\label{tab:mc}
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{lccccc}
+\toprule
+ & \code{fw} & \code{full} & \code{full\_ts} & \code{full\_ts\_meas} & \code{full\_ts\_w}\\
+\midrule
+slitt. medio, scivol. [cm/s] & 3.8/4.7/7.0 & 2.5/3.8/4.8 & 2.3/3.3/4.3 & 2.3/3.5/5.0 & \textbf{1.8/2.5/2.7}\\
+errore di path RMS [cm] & 2.1/2.7/3.1 & 3.5/7.5/8.7 & 2.1/3.6/5.3 & 2.4/7.1/30.8 & \textbf{1.1/1.4/1.6}\\
+errore di path max [cm] & 9.1/11.4/12.9 & 14.8/30.8/36.6 & 9.8/16.4/23.0 & 10.7/27.2/93.1 & \textbf{4.7/6.0/6.9}\\
+orient. RMS [$^\circ$] & 0.74/1.19/1.42 & 2.03/2.36/3.24 & 0.79/1.20/1.45 & 1.05/2.05/12.4 & \textbf{0.47/0.72/0.84}\\
+err. vel. vs target [cm/s] & 8.4/9.8/10.6 & 16.3/19.7/22.7 & 12.0/15.1/16.5 & 12.0/17.4/32.7 & \textbf{4.8/6.1/6.9}\\
+\quad pavimento buono & 3.5/\textbf{4.5/4.8} & 3.3/4.8/5.5 & 3.1/4.6/5.3 & 4.0/8.0/8.4 & \textbf{2.9}/4.9/5.3\\
+ritardo sul percorso [s] & 0 & 0 & 0.84/1.14/1.56 & -- & 2.37/3.04/3.39\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Discussione}
+
+\paragraph{Firmware.} Il PID di ruota non usa un modello del corpo, e la
+sua sensitività è bassa: nel Monte Carlo l'errore di path resta tra 1.2 e
+\SI{3.1}{cm} RMS. Lo slittamento sulla zona scivolosa cresce invece con
+tutto ciò che aumenta la coppia richiesta o la velocità delle ruote
+($\omega_0$, $r$, $B$, $J$): da 3.8 fino a \SI{7}{cm/s}.
+
+\paragraph{Slittamento.} Il vantaggio del controllore proposto sullo
+slittamento è robusto: in ogni caso del parametro alla volta e in ogni
+impianto del Monte Carlo \code{full\_ts} slitta meno del firmware (mediana
+2.3 contro \SI{3.8}{cm/s}, massimo 4.3 contro 7.0); \code{full\_ts\_w}
+ancora meno (mediana 1.8, massimo \SI{2.7}{cm/s}).
+
+\paragraph{Geometria con $\theta$ unico.} Sull'errore di path \code{full\_ts} ha la stessa
+mediana del firmware (\SI{2.1}{cm} RMS) ma una coda più larga
+(90° percentile 3.6 contro 2.7, massimo 5.3 contro 3.1). Le cause della coda,
+dal parametro alla volta:
+\begin{itemize}[nosep]
+  \item \textbf{forza controelettromotrice sovrastimata} ($\omega_0$ vera
+        più alta): con +20\% l'errore di path sale a \SI{3.2}{cm} RMS
+        (firmware 2.8). Il termine
+        $(\hat b - b)\,\omega_{\mathrm{ref}}$ di~\eqref{eq:pwm} è una forza in
+        più lungo il riferimento che il PI di corpo deve smaltire. Con la
+        compensazione sulla velocità misurata (\code{full\_ts\_meas}) lo
+        stesso errore porta alla perdita di controllo descritta in
+        §\ref{sec:wheel} (\SI{50}{cm} RMS, \SI{1.6}{m} massimo), che domina
+        la coda del Monte Carlo di quella variante;
+  \item \textbf{ritardo della stima} oltre \SI{0.1}{s}: 2.0 e \SI{2.4}{cm}
+        RMS a 0.12 e \SI{0.16}{s}. Il firmware non usa la stima e non ne risente;
+  \item \textbf{smorzamento di corpo} molto più alto del modello
+        ($B\times4$): \SI{2.4}{cm}. Senza scalatura (\code{full}) lo stesso
+        errore porta a \SI{6.8}{cm}.
+\end{itemize}
+Gli altri parametri (masse e inerzie, coppia del motore, attrito,
+geometria, aderenza del pavimento buono, latenza fino a \SI{20}{ms})
+spostano l'errore di path di \code{full\_ts} di pochi millimetri. In
+particolare la latenza NUC--Raspberry fino a \SI{20}{ms} non ha effetti
+misurabili, quindi la divisione di §\ref{sec:split} non è un vincolo.
+
+\paragraph{Geometria con $\theta$ per ruota.} \code{full\_ts\_w} è il
+controllore più robusto di tutti, firmware compreso: nel Monte Carlo
+l'errore di path resta tra 0.6 e \SI{1.6}{cm} RMS e sotto \SI{6.8}{cm} al
+massimo (firmware 3.1 e 12.9), l'orientamento sotto \SI{0.9}{\degree} RMS.
+Nel parametro alla volta (figura~\ref{fig:oat_path}) le curve sono quasi
+piatte: il caso peggiore è $\omega_0$ sovrastimata del 20\%
+(\SI{1.4}{cm} contro 1.1 nominale), e il ritardo della stima, che pesava
+su \code{full\_ts}, non ha effetti apprezzabili. Il prezzo resta il tempo:
+ritardo sul percorso di \SI{2.4}{s} in mediana e fino a \SI{3.4}{s},
+contro 0.8 e \SI{1.6}{s} di \code{full\_ts}. Una parte della robustezza
+viene probabilmente proprio da qui: un robot che rallenta di più sulla
+zona scivolosa accumula meno errore, qualunque sia il parametro
+sbagliato. Per un confronto a parità di tempo servirebbe tarare
+$\theta_{\min}$ e la scalatura in modo che i due controllori abbiano lo
+stesso ritardo; non è stato fatto.
+
+\paragraph{Errore di velocità.} Rispetto al target scalato il quadro del
+caso nominale si conferma: sul pavimento buono \code{full\_ts} e firmware
+sono equivalenti (mediana 3.1 contro \SI{3.5}{cm/s}, coda simile; 2.9
+per \code{full\_ts\_w}), mentre
+sull'intera prova il controllore proposto resta più lontano dal target
+(mediana 12.0 contro \SI{8.4}{cm/s}) perché sulla zona scivolosa limita la
+coppia invece di slittare. Il peggioramento sul pavimento buono viene da
+$\omega_0$ sottostimata ($\times0.8$): la compensazione della forza
+controelettromotrice è in difetto e il PI di corpo deve recuperarla.
+
+\paragraph{Falsi allarmi.} In nessun caso, né uno alla volta né nel Monte
+Carlo, lo SlipMonitor dichiara slittamento sul pavimento buono, nemmeno con
+il raggio della ruota sbagliato del 3\%, che sposta
+$\bm{e}_{\mathrm{slip}}$ proporzionalmente alla velocità. Lo stesso vale
+per gli indicatori per ruota di \code{full\_ts\_w}.
+
+\paragraph{Indicazioni.} Il parametro critico è la forza
+controelettromotrice: va compensata sul riferimento, e $\omega_0$ va
+identificata con cura, ruota per ruota, preferendo in caso di dubbio una
+stima per difetto, che produce smorzamento invece di una spinta. Seguono il
+ritardo della stima di Nav2, da misurare, e lo smorzamento di corpo da
+identificare con la prova a massa aggiunta. Con il $\theta$ per ruota la
+dipendenza da questi parametri quasi sparisce, a patto di accettare il
+rallentamento sulle zone scivolose.
+
+
+%==========================================================================
+\section{Implementazione}
+\label{sec:impl}
+La configurazione \code{full\_ts\_w} è implementata in due pacchetti, con
+la divisione di §\ref{sec:split}. Ciascuno sta in un repository privato
+dell'organizzazione \path{JRL-CARI-CNR-UNIBS} (ramo \code{master}):
+{\sloppy\begin{itemize}[nosep]
+  \item \path{azrael_torque_ffw_driver} (Raspberry, C++17 e CMake, senza
+        ROS): eseguibile \code{torque\_ffw\_driver}, nucleo
+        \code{wheel\_controller\_core} (classe \code{WheelController},
+        funzione \code{torqueToPwm}), configurazione
+        \path{config/torque_ffw_driver.conf}. Anello di ruota a
+        \SI{500}{Hz} con attesa ad istante assoluto, legge di coppia con
+        compensazione della forza controelettromotrice sul riferimento, PID
+        del firmware attuale come modo di riserva (\code{VELOCITY}),
+        watchdog (frenata controllata e poi PWM nullo), PWM nullo se un
+        encoder non si aggiorna. Il modo coppia è disabilitato di default
+        (\code{allow\_torque\_mode = false}).
+  \item \path{azrael_fullbody_driver} (NUC, ROS~2 Jazzy): nodo
+        \code{fullbody\_driver\_node} (launch
+        \path{fullbody_driver.launch.py}, parametri
+        \path{config/fullbody_driver.yaml}, namespace \code{azrael}),
+        nucleo \code{fullbody\_controller\_core} (classi
+        \code{FullBodyController}, \code{WheelSpeedEstimator},
+        \code{ClockMap}). È il porting del controllore del simulatore.
+        Riceve \code{cmd\_vel} e la stima di velocità su \code{odom}
+        (rimappabile con l'argomento \code{input\_estimate}) e pubblica:
+        \code{odom\_raw} e \code{azrael\_joint\_states}, con gli stessi nomi
+        del driver attuale; la scalatura $s$ su \code{speed\_limit}
+        (\code{nav2\_msgs/SpeedLimit}, in percentuale); la diagnostica su
+        \code{\textasciitilde/debug}; i marker per RViz su
+        \code{\textasciitilde/markers}. Stima le $\hat\omega_i$ dai
+        conteggi cumulativi su una finestra di \SI{40}{ms} e converte i
+        tempi del Raspberry con il minimo dello scarto tra ricezione e
+        invio. Parte con \code{control\_mode: velocity} e
+        \code{observe\_only: true}, cioè con i monitor attivi e $\theta=1$
+        in uscita; \code{observe\_only} si può cambiare a runtime.
+        \path{scripts/fake_rpi.py} simula il Raspberry e permette di
+        provare il nodo senza robot.
+  \item \textbf{protocollo}: \path{azrael_link_protocol.hpp}, copiato
+        identico nei due pacchetti (namespace \code{azrael\_link}). UDP,
+        pacchetti a dimensione fissa con CRC32, porte 44110 (Raspberry) e
+        44111 (NUC). NUC$\to$Raspberry: modo, $\tau_{\mathrm{ff},i}$,
+        $\omega_{\mathrm{ref},i}$, $\tau_{\lim,i}$. Raspberry$\to$NUC:
+        conteggi e istanti degli encoder, $\hat\omega_i$, PWM, coppie dopo
+        il limite, stato.
+\end{itemize}}
+I test confrontano il codice C++ con il simulatore sulla stessa sequenza
+di ingressi: la legge di coppia del Raspberry coincide a meno di
+$10^{-12}$, il controllore della NUC a meno di $10^{-14}$ su tutto lo
+scenario standard, sia con $\theta$ per ruota sia con $\theta$ unico. Le
+due correzioni descritte in §\ref{sec:arch} (minimax esatto, arrivo del
+limitatore sul target) sono emerse da questo confronto.
+
+Prima delle prove sul robot vanno verificati: polarità dei pin di
+direzione e segno degli encoder (a ruote sollevate), il comportamento dei
+callback Phidget a ruota ferma, i parametri $a$ e $\omega_0$ di ciascun
+motore, e, con MOLA, che il twist della stima sia popolato. La messa in
+servizio suggerita, descritta passo per passo in \path{docs/TUTORIAL.md}
+dei due pacchetti, è: modo \code{VELOCITY} in sola osservazione (il robot
+si comporta come oggi e si registrano gli indicatori), poi modo coppia in
+sola osservazione, infine \code{observe\_only: false} e
+\code{speed\_limit\_topic} nel controller server di Nav2.
+
+%==========================================================================
+\section{Limiti delle prove e punti aperti}
+\label{sec:open}
+
+\begin{enumerate}
+  \item \textbf{Peso delle ruote nella stima di Nav2.} L'EKF
+  (\path{azrael_fusion/config/ekf_rf2o.yaml}) riceve anche $v_x$, $v_y$,
+  $\omega_z$ da \code{odom\_raw}, ma nella localizzazione di Azrael gli
+  encoder pesano pochissimo rispetto a rf2o/lidar, quindi l'ipotesi del
+  simulatore di una stima indipendente dalle ruote è ragionevole. Va
+  comunque verificato che il ritardo della stima resti sotto
+  \SI{0.1}{s} (§\ref{sec:sens}) e che lo slittamento non entri nella stima
+  quando rf2o è degradato (corridoi lunghi, ambienti poveri di
+  geometria).
+  \item \textbf{Ricezione UDP del firmware} (§\ref{sec:udp}): possibile
+  latenza dei comandi di secondi e assenza di arresto se la NUC smette di
+  inviare. Da verificare sul robot e correggere comunque prima di
+  qualsiasi prova.
+  \item \textbf{Parametri ipotizzati}: massa, inerzia, coppia del motore,
+  inerzia della ruota, $\tau_{\max,0}$ e la ripartizione $l_x/l_y$.
+  \item \textbf{Modello di contatto} semplificato: carico costante per ruota,
+  nessun trasferimento di carico, nessuna dinamica dei rulli, nessuna
+  sospensione.
+  \item \textbf{Legame PWM--coppia--velocità} assunto affine e uguale per
+  le quattro ruote; il PWM a \SI{100}{Hz} è modellato come valore medio,
+  senza l'ondulazione di corrente nel periodo.
+\end{enumerate}
+
+%==========================================================================
+\section{Prossimi passi}
+
+\begin{enumerate}[nosep]
+  \item Correggere nel firmware il ciclo (sleep ad istante assoluto) e la
+  ricezione UDP, con watchdog.
+  \item Identificare massa, inerzia, legame PWM--coppia--velocità e attrito
+  dei cuscinetti; prova di rampa su pavimento liscio per $\tau_{\max,0}$.
+  \item Misurare il ritardo della stima di Nav2; registrare $m$ e gli
+  indicatori per ruota in sola osservazione su pavimenti diversi per
+  tarare le soglie.
+  \item Mettere in servizio i due pacchetti di §\ref{sec:impl}, prima in
+  sola osservazione.
+  \item Chiudere il loop su $\theta$ per ruota e collegare $s$ al
+  controller di Nav2 come limite di velocità.
+  \item Estendere il simulatore con la ricezione UDP reale del firmware.
+\end{enumerate}
+
+\appendix
+\section{Uso del simulatore}
+\begin{verbatim}
+python3 mecanum_sim.py                       # confronto standard + grafici
+python3 mecanum_sim.py --modes fw,full_ts    # configurazioni scelte
+python3 mecanum_sim.py --list                # configurazioni disponibili
+python3 mecanum_sim.py --mu-patch 0.6        # tutto pavimento buono
+python3 mecanum_sim.py --no-hw               # sensori e attuatori ideali
+python3 mecanum_sim.py --no-split            # niente latenza NUC-Raspberry
+python3 mecanum_sim.py --no-pos-loop         # senza anello di posizione
+python3 mecanum_sensitivity.py --out figs/sens   # sensitivita' + Monte Carlo
+\end{verbatim}
+I parametri sono raccolti nelle dataclass \code{PlantParams},
+\code{CtrlParams}, \code{HwParams}, \code{LinkParams},
+\code{EstimatorParams}, \code{MuMap} e \code{Scenario} all'inizio di
+\code{mecanum\_sim.py}. Le figure di questo documento sono generate con
+\code{--modes fw,fw\_nom,clip,full,full\_s,full\_ts --out figs/nom} e con
+\code{mecanum\_sensitivity.py --out figs/sens}.
+
+\end{document}
