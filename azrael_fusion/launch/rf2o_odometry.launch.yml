@@ -22,6 +22,9 @@ launch:
       name: rf2o_laser_odometry
       namespace: "$(var namespace)"
       output: screen
+      # Keep the rf2o logs off the console (still in /rosout and in the ROS log files).
+      # "output: log" is not enough: ROS 2 logs go to stderr, which is always shown.
+      ros_args: "--disable-stdout-logs"
       param:
         - name: laser_scan_topic
           value: "scan"
