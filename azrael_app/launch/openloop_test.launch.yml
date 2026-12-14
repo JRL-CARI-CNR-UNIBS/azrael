@@ -29,6 +29,14 @@ launch:
       default: "false"
       description: "Mean duty finer than the 1 % softPwm step"
   - arg:
+      name: floor
+      default: ""
+      description: "Floor, for the report of the run"
+  - arg:
+      name: note
+      default: ""
+      description: "Free note, for the report of the run"
+  - arg:
       name: deadman_button
       default: "5"
       description: "Joystick button to hold (-1: only the topic openloop_node/enable)"
@@ -67,6 +75,10 @@ launch:
           value: "$(var wheel_mask)"
         - name: sigma_delta
           value: "$(var sigma_delta)"
+        - name: floor
+          value: "$(var floor)"
+        - name: note
+          value: "$(var note)"
         - name: joy_enable_button
           value: "$(var deadman_button)"
         - name: robot_state_publisher

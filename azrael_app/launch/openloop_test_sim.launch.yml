@@ -13,6 +13,14 @@ launch:
   - arg:
       name: sigma_delta
       default: "false"
+  - arg:
+      name: floor
+      default: ""
+      description: "Floor, for the report of the run"
+  - arg:
+      name: note
+      default: ""
+      description: "Free note, for the report of the run"
   - include:
       file: "$(find-pkg-share azrael_openloop_test)/launch/openloop.launch.py"
       arg:
@@ -24,3 +32,7 @@ launch:
           value: "$(var wheel_mask)"
         - name: sigma_delta
           value: "$(var sigma_delta)"
+        - name: floor
+          value: "$(var floor)"
+        - name: note
+          value: "$(var note)"
