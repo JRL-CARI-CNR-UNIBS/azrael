@@ -16,6 +16,11 @@ launch:
         - value: "rf2o"
 
   - arg:
+      name: base_driver
+      default: "true"
+      description: "Start azrael_driver_udp (false for the open-loop tests: azrael_openloop_test talks to the Raspberry)"
+
+  - arg:
       name: base_robot_description
       default: "$(command 'xacro $(find-pkg-share azrael_description)/urdf/azrael_base.urdf.xacro prefix:=$(var namespace)/')"
       description: "Base and lidar robot description"
@@ -32,6 +37,7 @@ launch:
   - node:
       pkg: azrael_driver_udp
       exec: azrael_driver_udp_node
+      if: "$(var base_driver)"
       namespace: $(var namespace)
       output: log
       remap:

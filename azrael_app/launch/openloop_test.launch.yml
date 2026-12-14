@@ -1,0 +1,75 @@
+%YAML 1.2
+---
+# Quasi-open-loop identification tests of the base (package azrael_openloop_test, report
+# REPORT_AZRAEL.pdf of azrael_dynamic_model, section "Prove in anello quasi aperto").
+#
+# Before: Raspberry on torque_ffw_driver_openloop.conf, azrael_fullbody_driver OFF.
+# Starts: base bringup without azrael_driver_udp, lidar, EKF + rf2o, PS4 joystick (deadman on R1,
+# button 5, the same as the teleop), openloop_node with the chosen preset.
+#
+#   ros2 launch azrael_app openloop_test.launch.yml test:=triangle_lifted wheel_mask:="[1.0, 0.0, 0.0, 0.0]"
+#   ros2 launch azrael_app openloop_test.launch.yml test:=staircase_ground
+#
+# Presets: random | triangle_lifted | triangle_ground | staircase_lifted | staircase_ground |
+#          staircase_ground_xy (azrael_openloop_test/config/test_<test>.yaml).
+launch:
+  - arg:
+      name: namespace
+      default: "azrael"
+  - arg:
+      name: test
+      default: "random"
+      description: "Preset config/test_<test>.yaml of azrael_openloop_test"
+  - arg:
+      name: wheel_mask
+      default: "[1.0, 1.0, 1.0, 1.0]"
+      description: "FR, FL, BL, BR: [1.0, 0.0, 0.0, 0.0] drives one wheel (robot lifted)"
+  - arg:
+      name: sigma_delta
+      default: "false"
+      description: "Mean duty finer than the 1 % softPwm step"
+  - arg:
+      name: deadman_button
+      default: "5"
+      description: "Joystick button to hold (-1: only the topic openloop_node/enable)"
+  - arg:
+      name: rviz
+      default: "false"
+      description: "RViz2 on the NUC (on a laptop: openloop_test_view.launch.yml)"
+
+  - include:
+      file: "$(find-pkg-share azrael_app)/launch/base_bringup.launch.yml"
+      arg:
+        - name: namespace
+          value: "$(var namespace)"
+        - name: odometry
+          value: "rf2o"
+        - name: base_driver
+          value: "false"
+
+  - node:
+      pkg: joy
+      exec: joy_node
+      name: ps4_joy_node
+      namespace: "$(var namespace)"
+      param:
+        - name: deadzone
+          value: 0.1
+
+  - include:
+      file: "$(find-pkg-share azrael_openloop_test)/launch/openloop.launch.py"
+      arg:
+        - name: namespace
+          value: "$(var namespace)"
+        - name: test
+          value: "$(var test)"
+        - name: wheel_mask
+          value: "$(var wheel_mask)"
+        - name: sigma_delta
+          value: "$(var sigma_delta)"
+        - name: joy_enable_button
+          value: "$(var deadman_button)"
+        - name: robot_state_publisher
+          value: "false"
+        - name: rviz
+          value: "$(var rviz)"

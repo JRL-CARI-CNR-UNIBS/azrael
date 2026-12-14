@@ -1,0 +1,15 @@
+%YAML 1.2
+---
+# Slip map of the simulation (report chapter "Mappa di slittamento") in RViz2, with the default
+# map file of azrael_openloop_test (report/mappa/mappa_rviz.npz of azrael_dynamic_model):
+#   ros2 launch azrael_app slip_map_view.launch.yml replay_speed:=4.0
+# Another file: ros2 launch azrael_openloop_test slip_map_view.launch.py map_file:=<file.npz>
+launch:
+  - arg:
+      name: replay_speed
+      default: "4.0"
+  - include:
+      file: "$(find-pkg-share azrael_openloop_test)/launch/slip_map_view.launch.py"
+      arg:
+        - name: replay_speed
+          value: "$(var replay_speed)"

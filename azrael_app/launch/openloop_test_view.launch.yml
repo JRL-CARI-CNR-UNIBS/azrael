@@ -1,0 +1,10 @@
+%YAML 1.2
+---
+# RViz2 of the open-loop tests on a laptop in the same ROS domain (box, direction, state, path):
+#   ros2 launch azrael_app openloop_test_view.launch.yml
+launch:
+  - node:
+      pkg: rviz2
+      exec: rviz2
+      name: openloop_rviz
+      args: "-d $(find-pkg-share azrael_openloop_test)/rviz/openloop.rviz"

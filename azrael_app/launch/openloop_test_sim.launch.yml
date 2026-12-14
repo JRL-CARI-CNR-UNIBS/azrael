@@ -1,0 +1,26 @@
+%YAML 1.2
+---
+# Open-loop tests in simulation (simulated Raspberry and platform v5, pose from the encoders,
+# no deadman), to try a preset before the robot:
+#   ros2 launch azrael_app openloop_test_sim.launch.yml test:=staircase_ground
+launch:
+  - arg:
+      name: test
+      default: "random"
+  - arg:
+      name: wheel_mask
+      default: "[1.0, 1.0, 1.0, 1.0]"
+  - arg:
+      name: sigma_delta
+      default: "false"
+  - include:
+      file: "$(find-pkg-share azrael_openloop_test)/launch/openloop.launch.py"
+      arg:
+        - name: sim
+          value: "true"
+        - name: test
+          value: "$(var test)"
+        - name: wheel_mask
+          value: "$(var wheel_mask)"
+        - name: sigma_delta
+          value: "$(var sigma_delta)"
