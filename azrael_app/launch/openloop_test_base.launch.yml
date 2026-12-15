@@ -1,0 +1,33 @@
+%YAML 1.2
+---
+# Everything the open-loop tests need except the test itself: base bringup without
+# azrael_driver_udp, lidar, EKF + rf2o, PS4 joystick. Start it once (the lidar takes several
+# seconds), then run the tests one after the other with openloop_test.launch.yml:
+#
+#   ros2 launch azrael_app openloop_test_base.launch.yml        # terminal 1, leave it running
+#   ros2 launch azrael_app openloop_test.launch.yml test:=...   # terminal 2, one per run
+#
+# Before: Raspberry on torque_ffw_driver_openloop.conf, azrael_fullbody_driver OFF.
+launch:
+  - arg:
+      name: namespace
+      default: "azrael"
+
+  - include:
+      file: "$(find-pkg-share azrael_app)/launch/base_bringup.launch.yml"
+      arg:
+        - name: namespace
+          value: "$(var namespace)"
+        - name: odometry
+          value: "rf2o"
+        - name: base_driver
+          value: "false"
+
+  - node:
+      pkg: joy
+      exec: joy_node
+      name: ps4_joy_node
+      namespace: "$(var namespace)"
+      param:
+        - name: deadzone
+          value: 0.1

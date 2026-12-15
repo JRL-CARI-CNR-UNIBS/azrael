@@ -4,13 +4,17 @@
 # REPORT_AZRAEL.pdf of azrael_dynamic_model, section "Prove in anello quasi aperto").
 #
 # Before: Raspberry on torque_ffw_driver_openloop.conf, azrael_fullbody_driver OFF.
-# Starts: base bringup without azrael_driver_udp, lidar, EKF + rf2o, PS4 joystick (deadman on R1,
-# button 5, the same as the teleop), openloop_node with the chosen preset.
-# joy_mode:=toggle: R1 starts and L1 (button 4) stops, nothing to hold.
+# Starts only openloop_node with the chosen preset (deadman on R1 of the PS4 joystick, button 5,
+# the same as the teleop; joy_mode:=toggle: R1 starts and L1, button 4, stops).
+# The rest (base bringup without azrael_driver_udp, lidar, EKF + rf2o, joystick) is in
+# openloop_test_base.launch.yml: start it once, the lidar takes several seconds, and leave it on
+# between the runs. base:=true starts it here too, as a single launch.
 #
+#   ros2 launch azrael_app openloop_test_base.launch.yml       # once, in another terminal
 #   ros2 launch azrael_app openloop_test.launch.yml test:=triangle_lifted wheel_mask:="[1.0, 0.0, 0.0, 0.0]"
 #   ros2 launch azrael_app openloop_test.launch.yml test:=staircase_ground
 #   ros2 launch azrael_app openloop_test.launch.yml test:=staircase_ground joy_mode:=toggle
+#   ros2 launch azrael_app openloop_test.launch.yml test:=staircase_ground base:=true   # all in one
 #
 # Presets: random | triangle_lifted | triangle_ground | staircase_lifted | staircase_ground |
 #          staircase_ground_xy (azrael_openloop_test/config/test_<test>.yaml).
@@ -51,28 +55,20 @@ launch:
       default: "4"
       description: "Joystick button that stops the run in joy_mode toggle (PS4: 4 = L1)"
   - arg:
+      name: base
+      default: "false"
+      description: "true: start openloop_test_base.launch.yml too (bringup, lidar, EKF, joystick)"
+  - arg:
       name: rviz
       default: "false"
       description: "RViz2 on the NUC (on a laptop: openloop_test_view.launch.yml)"
 
   - include:
-      file: "$(find-pkg-share azrael_app)/launch/base_bringup.launch.yml"
+      file: "$(find-pkg-share azrael_app)/launch/openloop_test_base.launch.yml"
+      if: "$(var base)"
       arg:
         - name: namespace
           value: "$(var namespace)"
-        - name: odometry
-          value: "rf2o"
-        - name: base_driver
-          value: "false"
-
-  - node:
-      pkg: joy
-      exec: joy_node
-      name: ps4_joy_node
-      namespace: "$(var namespace)"
-      param:
-        - name: deadzone
-          value: 0.1
 
   - include:
       file: "$(find-pkg-share azrael_openloop_test)/launch/openloop.launch.py"
