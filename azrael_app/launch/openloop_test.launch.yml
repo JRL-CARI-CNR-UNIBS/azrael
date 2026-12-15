@@ -64,6 +64,10 @@ launch:
       default: "false"
       description: "true: start openloop_test_base.launch.yml too (bringup, lidar, EKF, joystick)"
   - arg:
+      name: localization
+      default: "false"
+      description: "with base:=true: map_server + AMCL too (pose in the map in the logs)"
+  - arg:
       name: rviz
       default: "false"
       description: "RViz2 on the NUC (on a laptop: openloop_test_view.launch.yml)"
@@ -74,6 +78,8 @@ launch:
       arg:
         - name: namespace
           value: "$(var namespace)"
+        - name: localization
+          value: "$(var localization)"
 
   - include:
       file: "$(find-pkg-share azrael_openloop_test)/launch/openloop.launch.py"
