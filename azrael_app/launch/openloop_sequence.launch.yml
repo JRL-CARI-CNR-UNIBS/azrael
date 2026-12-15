@@ -1,0 +1,69 @@
+%YAML 1.2
+---
+# A sequence of quasi-open-loop tests of the base (azrael_openloop_test), one after the other:
+# config/sequence_<sequence>.yaml of azrael_openloop_test (lifted | ground). The node exits at the
+# end of each run (plan completed, duration, or L2 to skip) and the next test starts: press R1.
+# Before: Raspberry on torque_ffw_driver_openloop.conf, azrael_fullbody_driver OFF, and
+# openloop_test_base.launch.yml running (localization:=true on the ground).
+#
+#   ros2 launch azrael_app openloop_sequence.launch.yml sequence:=lifted
+#   ros2 launch azrael_app openloop_sequence.launch.yml sequence:=ground floor:="piastrelle"
+#   ros2 launch azrael_app openloop_sequence.launch.yml sequence:=lifted start:=7   # resume
+launch:
+  - arg:
+      name: namespace
+      default: "azrael"
+  - arg:
+      name: sequence
+      default: "lifted"
+      description: "config/sequence_<sequence>.yaml of azrael_openloop_test: lifted | ground"
+  - arg:
+      name: start
+      default: "1"
+      description: "First step (1-based): resume an interrupted sequence"
+  - arg:
+      name: floor
+      default: ""
+      description: "Floor, for the reports"
+  - arg:
+      name: note
+      default: ""
+      description: "Free note, for the reports"
+  - arg:
+      name: deadman_button
+      default: "5"
+      description: "Start button (PS4: 5 = R1)"
+  - arg:
+      name: joy_mode
+      default: "toggle"
+      description: "toggle: R1 starts, L1 stops | deadman: hold R1"
+  - arg:
+      name: stop_button
+      default: "4"
+      description: "Stop button in joy_mode toggle (PS4: 4 = L1)"
+  - arg:
+      name: close_button
+      default: "6"
+      description: "Closes the run and goes to the next step (PS4: 6 = L2)"
+
+  - include:
+      file: "$(find-pkg-share azrael_openloop_test)/launch/openloop_sequence.launch.py"
+      arg:
+        - name: namespace
+          value: "$(var namespace)"
+        - name: sequence
+          value: "$(var sequence)"
+        - name: start
+          value: "$(var start)"
+        - name: floor
+          value: "$(var floor)"
+        - name: note
+          value: "$(var note)"
+        - name: joy_enable_button
+          value: "$(var deadman_button)"
+        - name: joy_mode
+          value: "$(var joy_mode)"
+        - name: joy_stop_button
+          value: "$(var stop_button)"
+        - name: joy_close_button
+          value: "$(var close_button)"
