@@ -23,7 +23,7 @@ launch:
       description: "Load map server node"
   - arg: 
       name: "map"
-      default: "$(find-pkg-share azrael_app)/map/cari_map.yaml"
+      default: "$(find-pkg-share azrael_app)/map/cari_map_pianta.yaml"
       description: "Full path to map yaml file to load"
 
   - group:
