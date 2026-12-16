@@ -26,6 +26,7 @@ Uso:
   python3 mecanum_sim.py --list          # elenco configurazioni
   python3 mecanum_sim.py --mu-patch 0.6  # tutto pavimento buono (falsi allarmi)
   python3 mecanum_sim.py --no-pos-loop   # cmd_vel diretto, senza anello di posizione
+  python3 mecanum_sim.py --plant v5      # impianto e modello del controllore dal modello v5 identificato
 
 Convenzioni (come azrael_driver_udp, telemetria della base): ordine ruote
 FR, FL, BL, BR; x avanti, y a sinistra, z in alto; omega_i > 0 fa avanzare la
@@ -74,6 +75,11 @@ class PlantParams:
     a_pwm: float = 40.0        # coppia di stallo a PWM pieno [Nm]  (DA CONFERMARE)
     w_noload: float = 7.1      # velocita' a vuoto [rad/s]: dal feedforward del PID
                                # di azrael_base_driver (ffw = 14 %PWM per rad/s)
+    # Jw, tau_bc, w_noload, tau_bs: un valore o quattro (FR, FL, BL, BR)
+    pwm_delay: float = 0.0     # ritardo puro PWM -> coppia [s] (v5: 20 ms)
+    tau_bs: object = None      # coppia di distacco della ruota [Nm] (None: nessun attrito statico)
+    w_s: float = 0.1           # [rad/s] larghezza del picco statico (Stribeck)
+    ground_v5: tuple = None    # attrito nei rulli del v5 (mu_r, mu_rc, mu_s, mu_sc, eps) [-, -, m, m, m/s]
 
 
 @dataclass
@@ -223,6 +229,44 @@ MODES = {
     "fw":      Mode("firmware attuale (PID di ruota)", kind="firmware", fw_timing="real"),
     "fw_nom":  Mode("firmware, ciclo nominale 2 ms", kind="firmware", fw_timing="nominal"),
 }
+
+
+# ============================================================================
+# Parametri identificati: modello v5 (azrael_dynamic_model, data/modello_v5.yaml del 16/12/2026,
+# ruote sollevate in anello aperto + terra: dati vecchi e tre giri in anello aperto). Ordine FR, FL, BL, BR.
+# ============================================================================
+
+V5 = dict(
+    alpha=25.75,                                   # [N m/duty]
+    Jw=(0.1017, 0.1040, 0.1264, 0.1146),           # [kg m^2] ruota + motore riportati alla ruota
+    c1=(3.102, 3.175, 3.215, 3.032),               # [N m s/rad] smorzamento (fem + cuscinetti)
+    c0=(0.788, 0.814, 1.081, 0.978),               # [N m] Coulomb
+    s_g=(0.0868, 0.0876, 0.0951, 0.0924),          # [duty] distacco a terra (k_g s)
+    m_p=110.9, I_p=14.46,                          # [kg], [kg m^2] telaio (senza le ruote riflesse)
+    m_tot=154.2, I_tot=36.3,                       # con l'inerzia delle ruote riflessa
+    fr=(0.3345, 0.1287, 0.0081, 0.0123), eps=0.02, # attrito nei rulli (mu_r, mu_rc, mu_s, mu_sc)
+    D=(0.0, 364.0, 55.0),                          # smorzamento lineare equivalente (N s/m, N m s)
+    delay=0.020,                                   # [s] PWM -> coppia
+)
+
+
+def plant_v5(**kw):
+    """Impianto con i parametri del v5: ritardo, distacco per ruota, attrito nei rulli; il contatto mecanum
+    (aderenza mu) resta quello del simulatore, senza smorzamento di corpo ne' resistenza dei rulli aggiuntivi."""
+    a = V5["alpha"]
+    return PlantParams(M=V5["m_p"], J=V5["I_p"], Jw=V5["Jw"], B_body=(0.0, 0.0, 0.0), c_roller=0.0,
+                       tau_bc=V5["c0"], b_bv=0.0, a_pwm=a, w_noload=tuple(a / c for c in V5["c1"]),
+                       pwm_delay=V5["delay"], tau_bs=tuple(a * s for s in V5["s_g"]),
+                       ground_v5=(*V5["fr"], V5["eps"]), **kw)
+
+
+def ctrl_v5(**kw):
+    """Modello del controllore dal v5: massa e inerzia con le ruote riflesse (il driver non compensa J_w),
+    smorzamento lineare equivalente, a, w0 e tau_bc per ruota."""
+    a = V5["alpha"]
+    kw = {"mw_on": 0.08, "mw_off": 0.04, **kw}    # soglie per ruota dai dati del 16/12 (fullbody_driver.yaml)
+    return CtrlParams(M_hat=V5["m_tot"], J_hat=V5["I_tot"], B_hat=V5["D"], tau_bc_hat=V5["c0"], b_bv_hat=0.0,
+                      a_pwm_hat=a, w_noload_hat=tuple(a / c for c in V5["c1"]), **kw)
 
 
 # ============================================================================
@@ -525,8 +569,8 @@ class Controller:
         tau = tau_a + cp.Kw * (w_ref - omega_meas)
         lim = theta * self.tau_max0
         tau = np.clip(tau, -lim, lim)
-        tau_m = tau + cp.tau_bc_hat * np.tanh(omega_meas / 0.5) + cp.b_bv_hat * omega_meas
-        b = cp.bemf_frac * cp.a_pwm_hat / cp.w_noload_hat
+        tau_m = tau + np.asarray(cp.tau_bc_hat) * np.tanh(omega_meas / 0.5) + cp.b_bv_hat * omega_meas
+        b = cp.bemf_frac * cp.a_pwm_hat / np.asarray(cp.w_noload_hat)
         w_comp = w_ref if cp.bemf_mode == "ref" else omega_meas
         return np.clip((tau_m + b * w_comp) / cp.a_pwm_hat, -cp.pwm_max, cp.pwm_max)
 
@@ -635,8 +679,27 @@ class Plant:
         self.tau_g = np.zeros(4)     # coppia a terra effettiva
         self.slip = np.zeros(4)
         self.mu = np.full(4, mu_map.mu_base)
+        four = lambda x: np.broadcast_to(np.asarray(x, float), (4,)).copy()
+        self.Jw, self.w0, self.tau_bc = four(pp.Jw), four(pp.w_noload), four(pp.tau_bc)
+        self.tau_bs = None if pp.tau_bs is None else four(pp.tau_bs)
+        self.pwm_buf = None          # ritardo puro (coda di campioni)
+
+    def ground_force(self):
+        """Attrito al suolo del modello v5 ('rulli'): forza generalizzata (Fy, Mz) che si oppone al moto."""
+        mr, mrc, ms, msc, eps = self.pp.ground_v5
+        load = self.pp.M * G
+        vy, wz = self.v[1], self.v[2]
+        sl = vy + wz * self.p[:, 0]                         # velocita' laterale dei contatti
+        f = load / 4 * (mr * sl + mrc * np.tanh(sl / eps))
+        return f.sum(), f @ self.p[:, 0] + load * (ms * wz + msc * np.tanh(wz / eps))
 
     def step(self, pwm, dt):
+        if self.pp.pwm_delay > 0:
+            n = max(int(round(self.pp.pwm_delay / dt)), 1)
+            if self.pwm_buf is None:
+                self.pwm_buf = [np.zeros(4)] * n
+            self.pwm_buf.append(np.asarray(pwm, float))
+            pwm = self.pwm_buf.pop(0)
         pp, p = self.pp, self.p
         c, s = np.cos(self.pose[2]), np.sin(self.pose[2])
         R = np.array([[c, -s], [s, c]])
@@ -655,12 +718,17 @@ class Plant:
         Mz = np.sum(p[:, 0] * Fw[:, 1] - p[:, 1] * Fw[:, 0])
         B = pp.B_body
 
-        tau_m = pp.a_pwm * pwm - (pp.a_pwm / pp.w_noload) * self.omega
-        tau_b = pp.tau_bc * np.tanh(self.omega / 0.5) + pp.b_bv * self.omega
-        domega = (tau_m - tau_b - pp.r * F / SQ2) / pp.Jw
+        tau_m = pp.a_pwm * pwm - (pp.a_pwm / self.w0) * self.omega
+        if self.tau_bs is None:
+            tau_b = self.tau_bc * np.tanh(self.omega / 0.5) + pp.b_bv * self.omega
+        else:                     # picco statico (Karnopp regolarizzato) + Coulomb
+            peak = self.tau_bc + (self.tau_bs - self.tau_bc) * np.exp(-(self.omega / pp.w_s) ** 2)
+            tau_b = peak * np.tanh(self.omega / 0.02) + pp.b_bv * self.omega
+        domega = (tau_m - tau_b - pp.r * F / SQ2) / self.Jw
+        Fyg, Mzg = self.ground_force() if pp.ground_v5 is not None else (0.0, 0.0)
         dv = np.array([(Fx - B[0] * vx) / pp.M + wz * vy,
-                       (Fy - B[1] * vy) / pp.M - wz * vx,
-                       (Mz - B[2] * wz) / pp.J])
+                       (Fy - B[1] * vy - Fyg) / pp.M - wz * vx,
+                       (Mz - B[2] * wz - Mzg) / pp.J])
         # Eulero semi-implicito
         self.omega = self.omega + dt * domega
         self.phi = self.phi + dt * self.omega
@@ -1095,6 +1163,10 @@ def main():
                     help="sensori/attuatori ideali (niente encoder quantizzati, softPwm, filtro)")
     ap.add_argument("--no-split", action="store_true",
                     help="tutto su un calcolatore (niente latenza NUC <-> Raspberry)")
+    ap.add_argument("--plant", choices=("ipotizzato", "v5"), default="ipotizzato",
+                    help="impianto e modello del controllore: valori ipotizzati del 4/12 o modello v5 identificato")
+    ap.add_argument("--wc", default=None, help="banda del PI di corpo [rad/s], uno o tre valori (es. 3 o 3,3,4)")
+    ap.add_argument("--kw", type=float, default=None, help="guadagno P di ruota [N m/(rad/s)]")
     ap.add_argument("--show", action="store_true")
     ap.add_argument("--no-plot", action="store_true")
     args = ap.parse_args()
@@ -1104,7 +1176,14 @@ def main():
             print(f"{k:8s} {m.name}")
         return
 
-    cp = CtrlParams()
+    over = {}
+    if args.wc:
+        w = [float(x) for x in args.wc.split(",")]
+        over["wc"] = tuple(w * 3 if len(w) == 1 else w)
+    if args.kw is not None:
+        over["Kw"] = args.kw
+    pp = plant_v5() if args.plant == "v5" else PlantParams()
+    cp = ctrl_v5(**over) if args.plant == "v5" else CtrlParams(**over)
     ctrl0 = Controller(cp, MODES["full"])
     print("H =\n", np.round(ctrl0.kin.H, 3))
     print("nullo di H^T  n =", np.round(ctrl0.kin.n, 3))
@@ -1126,7 +1205,7 @@ def main():
     for key in keys:
         mode = MODES[key]
         print(f"simulazione: {key:8s} {mode.name} ...", flush=True)
-        results.append(simulate(mode, cp=cp, mu_map=mu_map, sc=sc, hw=hw, link=link))
+        results.append(simulate(mode, pp=pp, cp=cp, mu_map=mu_map, sc=sc, hw=hw, link=link))
 
     mets = [metrics(r, cp) for r in results]
     names = keys
