@@ -21,6 +21,16 @@ launch:
       description: "Start azrael_driver_udp (false for the open-loop tests: azrael_openloop_test talks to the Raspberry)"
 
   - arg:
+      name: localization
+      default: "false"
+      description: "true: map_server + AMCL too (give the initial pose with 2D Pose Estimate in RViz)"
+
+  - arg:
+      name: map
+      default: "$(find-pkg-share azrael_app)/map/cari_map_aligned.yaml"
+      description: "Map for AMCL (localization:=true)"
+
+  - arg:
       name: base_robot_description
       default: "$(command 'xacro $(find-pkg-share azrael_description)/urdf/azrael_base.urdf.xacro prefix:=$(var namespace)/')"
       description: "Base and lidar robot description"
@@ -141,3 +151,14 @@ launch:
       - name: tf_publish_rate
         value: 0.0
       
+
+  - include:
+      file: "$(find-pkg-share azrael_app)/launch/localization_component.launch.py"
+      if: "$(var localization)"
+      arg:
+        - name: namespace
+          value: "$(var namespace)"
+        - name: use_composition
+          value: "False"
+        - name: map
+          value: "$(var map)"
