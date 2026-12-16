@@ -39,7 +39,10 @@ azrael:
       z_short: 0.05
       scan_topic: /azrael/scan
       map_topic: /azrael/map     # If you want to use the map from the omron (that works as leader put /azrael/map) otherwise use /map
-      set_initial_pose: true
+      # no fixed initial pose: give it with 2D Pose Estimate in RViz (/azrael/initialpose, frame map).
+      # The default map (map/cari_map_pianta, 2026-12-16) is in the frame of the floor plan, origin at the
+      # inner south-west corner of the white area; the old pose (0, 0, -pi/2) was for cari_map.
+      set_initial_pose: false
       always_reset_initial_pose: false
       first_map_only: false
       initial_pose:

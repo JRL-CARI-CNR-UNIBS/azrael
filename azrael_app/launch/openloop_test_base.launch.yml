@@ -7,7 +7,7 @@
 #   ros2 launch azrael_app openloop_test_base.launch.yml        # terminal 1, leave it running
 #   ros2 launch azrael_app openloop_test.launch.yml test:=...   # terminal 2, one per run
 #
-# localization:=true also starts map_server + AMCL (nav_params.yaml, map cari_map_aligned): the node logs
+# localization:=true also starts map_server + AMCL (nav_params.yaml, map cari_map_pianta): the node logs
 # amcl_pose in data.csv as an absolute reference. Give the initial pose in RViz (2D Pose Estimate).
 #
 # Before: Raspberry on torque_ffw_driver_openloop.conf, azrael_fullbody_driver OFF.
@@ -21,7 +21,7 @@ launch:
       description: "true: map_server + AMCL too, for the pose in the map in the logs"
   - arg:
       name: map
-      default: "$(find-pkg-share azrael_app)/map/cari_map_aligned.yaml"
+      default: "$(find-pkg-share azrael_app)/map/cari_map_pianta.yaml"
       description: "Map for AMCL (localization:=true)"
 
   - include:
