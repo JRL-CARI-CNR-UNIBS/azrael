@@ -7,6 +7,10 @@ install(
   DIRECTORY launch config rviz map
   DESTINATION share/${PROJECT_NAME}
 )
+install(
+  PROGRAMS scripts/align_map.py
+  DESTINATION lib/${PROJECT_NAME}
+)
 
 
 if(BUILD_TESTING)
