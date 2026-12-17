@@ -2,7 +2,8 @@
 
 | Map | Default | Frame | Notes |
 |---|---|---|---|
-| `cari_map_pianta` | yes (all launch files) | floor plan of the SAR lab: origin at the inner south-west corner of the white area, x along the long side towards door -1.C, y towards the vision area | slam_toolbox, 2026-12-16, second round with loop closure; rigid fit on all the walls and pillars of the floor plan (cabinets excluded); isolated obstacles removed |
+| `nuova_mappa2_pianta_globale` | yes (all launch files) | same frame as `cari_map_pianta` | 2026-12-16, aligned with align_map.py; same walls as `cari_map_pianta` (median distance 0) on a larger sheet (34 x 40 m, origin -9.50, -9.03) |
+| `cari_map_pianta` | no | floor plan of the SAR lab: origin at the inner south-west corner of the white area, x along the long side towards door -1.C, y towards the vision area | slam_toolbox, 2026-12-16, second round with loop closure; rigid fit on all the walls and pillars of the floor plan (cabinets excluded); isolated obstacles removed |
 | `cari_map_aligned` | no | about 2 deg and a few decimetres from `cari_map_pianta` | previous map, 2026-12-15 |
 | `cari_map` | no | SLAM frame | original map |
 

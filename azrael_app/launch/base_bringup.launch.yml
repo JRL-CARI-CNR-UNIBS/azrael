@@ -27,7 +27,7 @@ launch:
 
   - arg:
       name: map
-      default: "$(find-pkg-share azrael_app)/map/cari_map_pianta.yaml"
+      default: "$(find-pkg-share azrael_app)/map/nuova_mappa2_pianta_globale.yaml"
       description: "Map for AMCL (localization:=true)"
 
   - arg:
