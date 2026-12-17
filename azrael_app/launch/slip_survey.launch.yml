@@ -1,0 +1,95 @@
+%YAML 1.2
+---
+# Slip survey (slip map, report REPORT_AZRAEL chapter 4 "Mappa di slittamento"): Nav2 drives the
+# robot in a serpentine over the free space of the map (coverage_node of azrael_openloop_test, lanes
+# along x and then along y) while a bag records scan, TF, odometries, AMCL, wheel speeds and PWM,
+# the debug of fullbody_driver, cmd_vel and speed_limit. The launch ends with the serpentine and the
+# bag is closed. The plan is seeded at the robot pose: localise AMCL first.
+#
+# Before, in other terminals: base bringup with localization, fullbody_driver, Nav2.
+#
+#   ros2 launch azrael_app slip_survey.launch.yml dry_run:=true          # preview in RViz only
+#   ros2 launch azrael_app slip_survey.launch.yml floor:=tiles note:="battery 25.1 V"
+#   ros2 launch azrael_app slip_survey.launch.yml floor:=tiles start_segment:=12   # resume
+#
+# Runs in ~/.ros/azrael_slip_survey/<date>_<floor>/ (bag/ and survey.yaml). Slip map from the bag:
+#   ros2 run azrael_openloop_test slip_map_bag ~/.ros/azrael_slip_survey/<run>/bag
+launch:
+  - arg:
+      name: namespace
+      default: "azrael"
+  - arg:
+      name: floor
+      default: "unknown"
+  - arg:
+      name: note
+      default: ""
+  - arg:
+      name: log_dir
+      default: "~/.ros/azrael_slip_survey"
+  - arg:
+      name: record
+      default: "true"
+  - arg:
+      name: dry_run
+      default: "false"
+  - arg:
+      name: axis
+      default: "xy"
+  - arg:
+      name: lane_spacing
+      default: "0.5"
+  - arg:
+      name: margin
+      default: "0.10"
+  - arg:
+      name: turn_radius
+      default: "0.85"
+  - arg:
+      name: min_length
+      default: "1.0"
+  - arg:
+      name: waypoint_step
+      default: "1.0"
+  - arg:
+      name: start_segment
+      default: "1"
+  - arg:
+      name: retries
+      default: "1"
+  - arg:
+      name: map_file
+      default: ""
+  - include:
+      file: "$(find-pkg-share azrael_openloop_test)/launch/slip_survey.launch.py"
+      arg:
+        - name: namespace
+          value: "$(var namespace)"
+        - name: floor
+          value: "$(var floor)"
+        - name: note
+          value: "$(var note)"
+        - name: log_dir
+          value: "$(var log_dir)"
+        - name: record
+          value: "$(var record)"
+        - name: dry_run
+          value: "$(var dry_run)"
+        - name: axis
+          value: "$(var axis)"
+        - name: lane_spacing
+          value: "$(var lane_spacing)"
+        - name: margin
+          value: "$(var margin)"
+        - name: turn_radius
+          value: "$(var turn_radius)"
+        - name: min_length
+          value: "$(var min_length)"
+        - name: waypoint_step
+          value: "$(var waypoint_step)"
+        - name: start_segment
+          value: "$(var start_segment)"
+        - name: retries
+          value: "$(var retries)"
+        - name: map_file
+          value: "$(var map_file)"
