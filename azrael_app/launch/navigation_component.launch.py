@@ -41,6 +41,10 @@ def generate_launch_description() -> LaunchDescription:
   ]
 
   nav_params_azrael = PathJoinSubstitution([FindPackageShare('azrael_app'), 'config', 'nav_params.yaml'])
+  # NavigateThroughPoses tree with the robot frame written in RemovePassedGoals (its port defaults to
+  # base_link in older Jazzy releases, which ignore robot_base_frame of bt_navigator)
+  bt_params = {'default_nav_through_poses_bt_xml': PathJoinSubstitution(
+    [FindPackageShare('azrael_app'), 'config', 'navigate_through_poses.xml'])}
 
   independent_nodes = GroupAction(
     condition=IfCondition(NotSubstitution(use_composition)),
@@ -49,7 +53,7 @@ def generate_launch_description() -> LaunchDescription:
       Node(
         package='nav2_bt_navigator',
         executable='bt_navigator',
-        parameters=[nav_params_azrael],
+        parameters=[nav_params_azrael, bt_params],
       ),
 
       Node(
@@ -106,7 +110,7 @@ def generate_launch_description() -> LaunchDescription:
             package='nav2_bt_navigator',
             plugin='nav2_bt_navigator::BtNavigator',
             name='bt_navigator',
-            parameters=[nav_params_azrael],
+            parameters=[nav_params_azrael, bt_params],
           ),
 
           ComposableNode(

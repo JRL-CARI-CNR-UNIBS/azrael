@@ -57,6 +57,8 @@ azrael:
       global_frame: map
       robot_base_frame: azrael/base_footprint
       odom_topic: /azrael/odom
+      # default_nav_through_poses_bt_xml: config/navigate_through_poses.xml of azrael_app, set by
+      # navigation_component.launch.py (absolute path)
       bt_loop_duration: 10
       default_server_timeout: 20
       wait_for_service_timeout: 1000
@@ -540,10 +542,13 @@ azrael:
 
   behavior_server:
     ros__parameters:
-      local_costmap_topic:    /azrael/local_costmap/local_costmap/costmap_raw
-      local_footprint_topic:  /azrael/local_costmap/local_costmap/published_footprint
-      global_costmap_topic:   /azrael/global_costmap/global_costmap/costmap_raw
-      global_footprint_topic: /azrael/global_costmap/global_costmap/published_footprint
+      # the costmap nodes are /azrael/<name>/<name> and publish in their namespace:
+      # /azrael/local_costmap/costmap_raw (with .../local_costmap/local_costmap/... spin and backup
+      # had no costmap and failed with "Pose Goes Off Grid")
+      local_costmap_topic:    /azrael/local_costmap/costmap_raw
+      local_footprint_topic:  /azrael/local_costmap/published_footprint
+      global_costmap_topic:   /azrael/global_costmap/costmap_raw
+      global_footprint_topic: /azrael/global_costmap/published_footprint
       cycle_frequency: 10.0
       behavior_plugins: ["spin", "backup", "drive_on_heading", "wait", "assisted_teleop"]
       spin:
