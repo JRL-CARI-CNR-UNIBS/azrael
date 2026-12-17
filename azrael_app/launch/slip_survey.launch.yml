@@ -6,7 +6,10 @@
 # the debug of fullbody_driver, cmd_vel and speed_limit. The launch ends with the serpentine and the
 # bag is closed. The plan is seeded at the robot pose: localise AMCL first.
 #
-# Before, in other terminals: base bringup with localization, fullbody_driver, Nav2.
+# Before, in other terminals: base bringup (no localization: nav.launch.yml starts map_server and
+# AMCL), fullbody_driver, Nav2 (nav.launch.yml), joystick (joy.launch.yml).
+# Joystick: L1 pauses (Nav2 goal cancelled; drive by hand with R1 if needed), triangle resumes the
+# lane, L2 ends the survey and closes the bag.
 #
 #   ros2 launch azrael_app slip_survey.launch.yml dry_run:=true          # preview in RViz only
 #   ros2 launch azrael_app slip_survey.launch.yml floor:=tiles note:="battery 25.1 V"
@@ -58,6 +61,18 @@ launch:
       name: retries
       default: "1"
   - arg:
+      name: joy_topic
+      default: "joy"
+  - arg:
+      name: stop_button
+      default: "4"
+  - arg:
+      name: resume_button
+      default: "2"
+  - arg:
+      name: close_button
+      default: "6"
+  - arg:
       name: map_file
       default: ""
   - include:
@@ -91,5 +106,13 @@ launch:
           value: "$(var start_segment)"
         - name: retries
           value: "$(var retries)"
+        - name: joy_topic
+          value: "$(var joy_topic)"
+        - name: stop_button
+          value: "$(var stop_button)"
+        - name: resume_button
+          value: "$(var resume_button)"
+        - name: close_button
+          value: "$(var close_button)"
         - name: map_file
           value: "$(var map_file)"
