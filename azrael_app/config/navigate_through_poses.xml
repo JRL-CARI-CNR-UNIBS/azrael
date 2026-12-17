@@ -3,7 +3,8 @@
   The tree of nav2_bt_navigator (navigate_through_poses_w_replanning_and_recovery) with the frames
   written in RemovePassedGoals: in older Jazzy releases its robot_base_frame port defaults to base_link
   and the tree failed with "source_frame base_link does not exist". Only nodes available in every
-  Jazzy release (no WouldA*RecoveryHelp).
+  Jazzy release (no WouldA*RecoveryHelp) and no error_code_id ports (missing in the release on the
+  NUC: "the manifest of this node does not contain a port with this name").
 -->
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
@@ -16,13 +17,13 @@
             <ReactiveSequence>
               <RemovePassedGoals input_goals="{goals}" output_goals="{goals}" radius="0.7"
                                  global_frame="map" robot_base_frame="azrael/base_footprint"/>
-              <ComputePathThroughPoses goals="{goals}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
+              <ComputePathThroughPoses goals="{goals}" path="{path}" planner_id="{selected_planner}"/>
             </ReactiveSequence>
             <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
           </RecoveryNode>
         </RateController>
         <RecoveryNode number_of_retries="1" name="FollowPath">
-          <FollowPath path="{path}" controller_id="{selected_controller}" error_code_id="{follow_path_error_code}"/>
+          <FollowPath path="{path}" controller_id="{selected_controller}"/>
           <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
         </RecoveryNode>
       </PipelineSequence>
@@ -33,9 +34,9 @@
             <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
             <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
           </Sequence>
-          <Spin spin_dist="1.57" error_code_id="{spin_error_code}"/>
+          <Spin spin_dist="1.57"/>
           <Wait wait_duration="5.0"/>
-          <BackUp backup_dist="0.30" backup_speed="0.15" error_code_id="{backup_error_code}"/>
+          <BackUp backup_dist="0.30" backup_speed="0.15"/>
         </RoundRobin>
       </ReactiveFallback>
     </RecoveryNode>
