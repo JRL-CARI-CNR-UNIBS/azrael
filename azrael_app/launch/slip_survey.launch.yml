@@ -14,6 +14,9 @@
 #   ros2 launch azrael_app slip_survey.launch.yml dry_run:=true          # preview in RViz only
 #   ros2 launch azrael_app slip_survey.launch.yml floor:=tiles note:="battery 25.1 V"
 #   ros2 launch azrael_app slip_survey.launch.yml floor:=tiles start_segment:=12   # resume
+#   ros2 launch azrael_app slip_survey.launch.yml floor:=tiles heading:=lateral    # sideways lanes
+#   ros2 launch azrael_app slip_survey.launch.yml floor:=tiles zones:=corridor     # only these zones
+#     (names or tags of map/<map>_zones.yaml, drawn with tools/zone_editor.html)
 #
 # Runs in ~/.ros/azrael_slip_survey/<date>_<floor>/ (bag/ and survey.yaml). Slip map from the bag:
 #   ros2 run azrael_openloop_test slip_map_bag ~/.ros/azrael_slip_survey/<run>/bag
@@ -39,6 +42,12 @@ launch:
   - arg:
       name: axis
       default: "xy"
+  - arg:
+      name: heading
+      default: "travel"
+  - arg:
+      name: lane_controller
+      default: "Lateral"
   - arg:
       name: lane_spacing
       default: "0.5"
@@ -73,6 +82,12 @@ launch:
       name: close_button
       default: "6"
   - arg:
+      name: zones
+      default: ""
+  - arg:
+      name: zones_file
+      default: ""
+  - arg:
       name: map_file
       default: ""
   - include:
@@ -92,6 +107,10 @@ launch:
           value: "$(var dry_run)"
         - name: axis
           value: "$(var axis)"
+        - name: heading
+          value: "$(var heading)"
+        - name: lane_controller
+          value: "$(var lane_controller)"
         - name: lane_spacing
           value: "$(var lane_spacing)"
         - name: margin
@@ -114,5 +133,9 @@ launch:
           value: "$(var resume_button)"
         - name: close_button
           value: "$(var close_button)"
+        - name: zones
+          value: "$(var zones)"
+        - name: zones_file
+          value: "$(var zones_file)"
         - name: map_file
           value: "$(var map_file)"

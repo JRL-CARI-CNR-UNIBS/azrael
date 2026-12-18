@@ -40,7 +40,7 @@ azrael:
       scan_topic: /azrael/scan
       map_topic: /azrael/map     # If you want to use the map from the omron (that works as leader put /azrael/map) otherwise use /map
       # no fixed initial pose: give it with 2D Pose Estimate in RViz (/azrael/initialpose, frame map).
-      # The default map (map/nuova_mappa2_pianta_globale, same frame as cari_map_pianta) is in the frame of the floor plan, origin at the
+      # The default map (map/sar_map, same frame as cari_map_pianta) is in the frame of the floor plan, origin at the
       # inner south-west corner of the white area; the old pose (0, 0, -pi/2) was for cari_map.
       set_initial_pose: false
       always_reset_initial_pose: false
@@ -62,54 +62,8 @@ azrael:
       bt_loop_duration: 10
       default_server_timeout: 20
       wait_for_service_timeout: 1000
-      plugin_lib_names:
-      - nav2_compute_path_to_pose_action_bt_node
-      - nav2_compute_path_through_poses_action_bt_node
-      - nav2_smooth_path_action_bt_node
-      - nav2_follow_path_action_bt_node
-      - nav2_spin_action_bt_node
-      - nav2_wait_action_bt_node
-      - nav2_assisted_teleop_action_bt_node
-      - nav2_back_up_action_bt_node
-      - nav2_drive_on_heading_bt_node
-      - nav2_clear_costmap_service_bt_node
-      - nav2_is_stuck_condition_bt_node
-      - nav2_goal_reached_condition_bt_node
-      - nav2_goal_updated_condition_bt_node
-      - nav2_globally_updated_goal_condition_bt_node
-      - nav2_is_path_valid_condition_bt_node
-      - nav2_initial_pose_received_condition_bt_node
-      - nav2_reinitialize_global_localization_service_bt_node
-      - nav2_rate_controller_bt_node
-      - nav2_distance_controller_bt_node
-      - nav2_speed_controller_bt_node
-      - nav2_truncate_path_action_bt_node
-      - nav2_truncate_path_local_action_bt_node
-      - nav2_goal_updater_node_bt_node
-      - nav2_recovery_node_bt_node
-      - nav2_pipeline_sequence_bt_node
-      - nav2_round_robin_node_bt_node
-      - nav2_transform_available_condition_bt_node
-      - nav2_time_expired_condition_bt_node
-      - nav2_path_expiring_timer_condition
-      - nav2_distance_traveled_condition_bt_node
-      - nav2_single_trigger_bt_node
-      - nav2_goal_updated_controller_bt_node
-      - nav2_is_battery_low_condition_bt_node
-      - nav2_navigate_through_poses_action_bt_node
-      - nav2_navigate_to_pose_action_bt_node
-      - nav2_remove_passed_goals_action_bt_node
-      - nav2_planner_selector_bt_node
-      - nav2_controller_selector_bt_node
-      - nav2_goal_checker_selector_bt_node
-      - nav2_controller_cancel_bt_node
-      - nav2_path_longer_on_approach_bt_node
-      - nav2_wait_cancel_bt_node
-      - nav2_spin_cancel_bt_node
-      - nav2_back_up_cancel_bt_node
-      - nav2_assisted_teleop_cancel_bt_node
-      - nav2_drive_on_heading_cancel_bt_node
-      - nav2_is_battery_charging_condition_bt_node
+      # plugin_lib_names: only custom BT plugins. Nav2 Jazzy loads all the standard ones by itself, and
+      # listing them again is fatal with BehaviorTree.CPP 4.11 ("ID [ComputePathToPose] already registered").
 
   # TODO: add merged costmap ?
   global_costmap:
@@ -291,7 +245,7 @@ azrael:
       min_y_velocity_threshold: 0.001
       min_theta_velocity_threshold: 0.001
       goal_checker_plugins: ["goal_checker"]
-      controller_plugins: ["FollowPath"]
+      controller_plugins: ["FollowPath", "Lateral"]   # Lateral: slip survey, heading:=lateral
       odom_topic: /azrael/odom
       # progress: abort if the robot moves less than required_movement_radius in
       # movement_time_allowance (defaults 0.5 m in 10 s)
@@ -313,7 +267,7 @@ azrael:
         angular_dist_threshold: 0.785
         forward_sampling_distance: 0.5
         angular_disengage_threshold: 0.3925
-        rotate_to_heading_angular_vel: 1.8
+        rotate_to_heading_angular_vel: 0.8   # was 1.8: PWM saturated (0.9) in 97 % of the turns, real ~1.2 rad/s
         max_angular_accel: 3.2
         simulate_ahead_time: 1.0
         rotate_to_goal_heading: false
@@ -323,10 +277,10 @@ azrael:
         vx_std: 0.2
         vy_std: 0.2
         wz_std: 0.3
-        vx_max: 0.3
+        vx_max: 0.5                 # was 0.3: at 0.3 m/s |PWM| median 0.41, p95 0.52 (slip survey 2026-12-17)
         vx_min: -0.3
-        vy_max: 0.3
-        wz_max: 0.4
+        vy_max: 0.3                 # used only with motion_model Omni
+        wz_max: 0.8                 # was 0.4, same as rotate_to_heading_angular_vel
         ax_max: 1.0
         ax_min: -1.0
         ay_min: -1.0
@@ -337,7 +291,7 @@ azrael:
         transform_tolerance: 0.1
         temperature: 0.3
         gamma: 0.015
-        motion_model: "DiffDrive"
+        motion_model: "Omni"        # was DiffDrive (vy always 0): mecanum base
         visualize: true
         reset_period: 1.0 # (only in Humble)
         regenerate_noises: false
@@ -346,7 +300,7 @@ azrael:
           time_step: 3
         # AckermannConstraints:
         #   min_turning_r: 0.2
-        critics: ["ConstraintCritic", "CostCritic", "GoalCritic", "GoalAngleCritic", "PathAlignCritic", "PathFollowCritic", "PathAngleCritic", "PreferForwardCritic"]
+        critics: ["ConstraintCritic", "CostCritic", "GoalCritic", "GoalAngleCritic", "PathAlignCritic", "PathFollowCritic", "PathAngleCritic", "PreferForwardCritic", "TwirlingCritic"]
         ConstraintCritic:
           enabled: true
           cost_power: 1
@@ -361,6 +315,10 @@ azrael:
           cost_power: 1
           cost_weight: 3.0
           threshold_to_consider: 0.5
+        TwirlingCritic:             # holonomic: penalise needless rotation while translating
+          enabled: true
+          cost_power: 1
+          cost_weight: 10.0
         PreferForwardCritic:
           enabled: true
           cost_power: 1
@@ -409,6 +367,90 @@ azrael:
           threshold_to_consider: 0.5
           max_angle_to_furthest: 1.0
           mode: 0
+
+      # Lateral: only for the slip survey with heading:=lateral (coverage_node sends FollowPath with
+      # controller_id Lateral on a straight lane whose poses all have the same yaw, perpendicular to
+      # the lane). MPPI Omni without RotationShim, following the path orientation: the robot drives
+      # sideways. The BTs always select FollowPath, so normal navigation does not use it.
+      Lateral:
+        plugin: "nav2_mppi_controller::MPPIController"
+        time_steps: 40
+        model_dt: 0.1
+        batch_size: 1000
+        vx_std: 0.1
+        vy_std: 0.2
+        wz_std: 0.2
+        vx_max: 0.2                 # only corrections: the lane is along the robot y
+        vx_min: -0.2
+        vy_max: 0.3                 # lateral speed of the lane
+        wz_max: 0.5
+        ax_max: 1.0
+        ax_min: -1.0
+        ay_min: -1.0
+        ay_max: 1.0
+        az_max: 1.5
+        iteration_count: 1
+        prune_distance: 1.7
+        transform_tolerance: 0.1
+        temperature: 0.3
+        gamma: 0.015
+        motion_model: "Omni"
+        visualize: true
+        regenerate_noises: false
+        TrajectoryVisualizer:
+          trajectory_step: 5
+          time_step: 3
+        critics: ["ConstraintCritic", "CostCritic", "GoalCritic", "GoalAngleCritic", "PathAlignCritic", "PathFollowCritic", "PathAngleCritic", "TwirlingCritic"]
+        ConstraintCritic:
+          enabled: true
+          cost_power: 1
+          cost_weight: 4.0
+        GoalCritic:
+          enabled: true
+          cost_power: 1
+          cost_weight: 5.0
+          threshold_to_consider: 1.4
+        GoalAngleCritic:
+          enabled: true
+          cost_power: 1
+          cost_weight: 3.0
+          threshold_to_consider: 0.5
+        CostCritic:
+          enabled: true
+          cost_power: 1
+          cost_weight: 3.81
+          critical_cost: 300.0
+          consider_footprint: true
+          collision_cost: 1000000.0
+          near_goal_distance: 1.0
+          trajectory_point_step: 2
+        PathAlignCritic:
+          enabled: true
+          cost_power: 1
+          cost_weight: 14.0
+          max_path_occupancy_ratio: 0.05
+          trajectory_point_step: 4
+          threshold_to_consider: 0.5
+          offset_from_furthest: 20
+          use_path_orientations: true     # the yaw of the lane poses, not the travel direction
+        PathFollowCritic:
+          enabled: true
+          cost_power: 1
+          cost_weight: 5.0
+          offset_from_furthest: 5
+          threshold_to_consider: 1.4
+        PathAngleCritic:
+          enabled: true
+          cost_power: 1
+          cost_weight: 2.0
+          offset_from_furthest: 4
+          threshold_to_consider: 0.5
+          max_angle_to_furthest: 1.0
+          mode: 2                         # follow the path orientations (no forward preference)
+        TwirlingCritic:
+          enabled: true
+          cost_power: 1
+          cost_weight: 10.0
 
       # FollowPath:
       #   plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
@@ -560,15 +602,15 @@ azrael:
       cycle_frequency: 10.0
       behavior_plugins: ["spin", "backup", "drive_on_heading", "wait", "assisted_teleop"]
       spin:
-        plugin: "nav2_behaviors/Spin" # In Iron and older versions, "/" was used instead of "::"
+        plugin: "nav2_behaviors::Spin"
       backup:
-        plugin: "nav2_behaviors/BackUp" # In Iron and older versions, "/" was used instead of "::"
+        plugin: "nav2_behaviors::BackUp"
       drive_on_heading:
-        plugin: "nav2_behaviors/DriveOnHeading" # In Iron and older versions, "/" was used instead of "::"
+        plugin: "nav2_behaviors::DriveOnHeading"
       wait:
-        plugin: "nav2_behaviors/Wait" # In Iron and older versions, "/" was used instead of "::"
+        plugin: "nav2_behaviors::Wait"
       assisted_teleop:
-        plugin: "nav2_behaviors/AssistedTeleop" # In Iron and older versions, "/" was used instead of "::"
+        plugin: "nav2_behaviors::AssistedTeleop"
       local_frame: azrael/odom
       global_frame: map
       robot_base_frame: azrael/base_footprint
@@ -600,7 +642,7 @@ azrael:
       planner_plugins: ['GridBased']
       GridBased:
         # plugin: 'nav2_navfn_planner/NavfnPlanner' # In Iron and older versions, "/" was used instead of "::"
-        plugin: nav2_navfn_planner/NavfnPlanner # nav2_cooperative_planner/CoopPlanner
+        plugin: nav2_navfn_planner::NavfnPlanner # nav2_cooperative_planner/CoopPlanner
         tolerance: 0.5
         follower_costmap: "/azrael/global_costmap/costmap"
         follower_frame: "azrael/base_footprint"
