@@ -25,22 +25,20 @@ azrael:
                     false, false, false]
       odom0_differential: false
 
-      # sensor 2: Laser Odometry (rf2o)
+      # sensor 2: Laser Odometry (rf2o, fork JRL-CARI-CNR-UNIBS/rf2o_laser_odometry branch azrael)
+      # Twist vx, vy, wz in the base frame with its covariance (large where the scan does not
+      # constrain the motion, e.g. along a corridor). Upstream rf2o publishes vy = 0 and no
+      # covariance: with it this config would hold vy at zero. Before 2026-12-18 the pose was fused
+      # differentially; replay of the slip-survey bags of 2026-12-17: same vx/vy, wz 0.019 instead
+      # of 0.028 rad/s RMS against AMCL.
       odom1: odom_rf2o
-      
       # [X,Y,Z,roll,pitch,yaw,X_vel,Y_vel,Z_vel,roll_vel,pitch_vel,yaw_vel,X_acc,Y_acc,Z_acc]
-      odom1_config: [true,  true,  false,   # Posizione X e Y attive
-                    false, false, true,   
+      odom1_config: [false, false, false,
                     false, false, false,
-                    false, false, false,
+                    true,  true,  false,
+                    false, false, true,
                     false, false, false]
-      
-      # CRITICO: Differenziale deve essere true. L'EKF leggerà solo la *differenza* # tra le pose di rf2o, non la posizione assoluta. Questo evita salti improvvisi.
-      odom1_differential: true
-
-      # CRITICO: Disattiviamo il rigetto di Mahalanobis per rf2o.
-      # Poiché rf2o a volte spara covarianze strane o a zero, se lasciamo il controllo attivo
-      # l'EKF rifiuterà i pacchetti. Con un valore altissimo, lo forziamo ad accettarli.
+      odom1_differential: false
       odom1_mahalanobis_threshold: 1000.0
       
       use_control: false # set to true to use /cmd_vel for feed forward prediction
