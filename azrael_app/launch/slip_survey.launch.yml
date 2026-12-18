@@ -50,7 +50,7 @@ launch:
       default: "Lateral"
   - arg:
       name: lane_spacing
-      default: "0.5"
+      default: "0.2"
   - arg:
       name: margin
       default: "0.10"
