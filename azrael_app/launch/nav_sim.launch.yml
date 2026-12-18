@@ -1,0 +1,44 @@
+%YAML 1.2
+---
+# Nav2 on a simulated robot, to try the slip survey (coverage_node) and Nav2 on a laptop: nav_sim of
+# azrael_openloop_test (kinematic robot following cmd_vel, odom, TF, laser ray-cast on the map, initial
+# pose sent to AMCL) and nav.launch.yml (map_server, AMCL, Nav2). Use a domain that does not reach the
+# robot, in a shell without other workspaces (Nav2 needs the behaviortree_cpp of /opt/ros):
+#
+#   export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_DOMAIN_ID=77
+#   ros2 launch azrael_app nav_sim.launch.yml                     # start at the largest free clearance
+#   ros2 launch azrael_app nav_sim.launch.yml start_x:=8.3 start_y:=7.1
+#   ros2 launch azrael_app slip_survey.launch.yml zones:=MMT record:=false floor:=sim
+#   rviz2      # fixed frame map; /azrael/map, /azrael/scan, /azrael/coverage_node/segments
+launch:
+  - arg:
+      name: map
+      default: "$(find-pkg-share azrael_app)/map/sar_map.yaml"
+  - arg:
+      name: start_x
+      default: "nan"
+  - arg:
+      name: start_y
+      default: "nan"
+  - arg:
+      name: start_yaw
+      default: "0.0"
+  - node:
+      pkg: azrael_openloop_test
+      exec: nav_sim
+      name: nav_sim
+      output: screen
+      param:
+        - name: map_yaml
+          value: "$(var map)"
+        - name: start_x
+          value: "$(var start_x)"
+        - name: start_y
+          value: "$(var start_y)"
+        - name: start_yaw
+          value: "$(var start_yaw)"
+  - include:
+      file: "$(find-pkg-share azrael_app)/launch/nav.launch.yml"
+      arg:
+        - name: map
+          value: "$(var map)"
