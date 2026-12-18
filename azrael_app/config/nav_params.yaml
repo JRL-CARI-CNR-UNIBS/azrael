@@ -135,7 +135,7 @@ azrael:
         inflation_layer:
           plugin: "nav2_costmap_2d::InflationLayer"
           enabled: true
-          inflation_radius: 0.8
+          inflation_radius: 0.85         # >= circumscribed radius with footprint_padding 0.03 (0.830 m)
           cost_scaling_factor: 1.3
           inflate_unknown: false
           inflate_around_unknown: true
@@ -178,7 +178,7 @@ azrael:
         inflation_layer:
           plugin: "nav2_costmap_2d::InflationLayer"
           enabled: true
-          inflation_radius: 0.8 # 0.55
+          inflation_radius: 0.85         # >= circumscribed radius with the default padding 0.01 (0.803 m); was 0.8, 0.55
           cost_scaling_factor: 1.4
 
   # local_costmap:
