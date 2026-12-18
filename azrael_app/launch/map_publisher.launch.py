@@ -8,7 +8,7 @@ from ament_index_python.packages import get_package_share_directory
 
 def generate_launch_description():
     azrael_app_dir = get_package_share_directory('azrael_app')
-    default_map_path = os.path.join(azrael_app_dir, 'map', 'nuova_mappa2_pianta_globale.yaml')
+    default_map_path = os.path.join(azrael_app_dir, 'map', 'sar_map.yaml')
 
     return LaunchDescription([
         DeclareLaunchArgument(

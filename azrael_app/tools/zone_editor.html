@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<!-- Copyright 2026 CARI-JRL
+     SPDX-License-Identifier: Apache-2.0
+     Zone editor for the maps of azrael_app: draws named polygons on a map_server map (yaml + pgm) and
+     writes <map>_zones.yaml (format in ../map/README.md). One file, no network: open it in a browser. -->
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Azrael – editor delle zone</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #dcdcd6;
+    --accent: #d9730d; --accent-soft: #fbe9d7; --sel: #1f6feb; --danger: #b42318;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+               color: var(--ink); background: var(--bg); }
+  body { display: grid; grid-template-columns: 1fr 340px; grid-template-rows: auto 1fr auto; height: 100vh; }
+  header { grid-column: 1 / 3; display: flex; gap: 8px; align-items: center; padding: 8px 12px;
+           border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0 12px 0 0; font-weight: 600; }
+  .group { display: flex; gap: 4px; align-items: center; padding-right: 10px; margin-right: 2px;
+           border-right: 1px solid var(--line); }
+  .group:last-child { border-right: 0; }
+  button, label.btn { font: inherit; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px;
+           background: var(--panel); color: var(--ink); cursor: pointer; white-space: nowrap; }
+  button:hover, label.btn:hover { border-color: #b9b9b1; }
+  button.on { background: var(--accent-soft); border-color: var(--accent); color: #7a3e05; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: .45; cursor: default; }
+  input[type=file] { display: none; }
+  #wrap { position: relative; overflow: hidden; background: #e9e9e4; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #drop { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+          pointer-events: none; color: var(--muted); text-align: center; padding: 40px; }
+  #drop.hidden { display: none; }
+  #drop div { border: 2px dashed #c4c4bc; border-radius: 12px; padding: 32px 40px; background: #f6f6f4cc; }
+  aside { border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 12px; }
+  aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+             margin: 14px 0 6px; font-weight: 600; }
+  aside h2:first-child { margin-top: 0; }
+  .zone { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-bottom: 8px; cursor: pointer; }
+  .zone.sel { border-color: var(--sel); box-shadow: 0 0 0 1px var(--sel); }
+  .zone .row { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
+  .zone .sw { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+  .zone input { font: inherit; width: 100%; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; }
+  .zone .name { font-weight: 600; }
+  .zone .meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .zone .lbl { color: var(--muted); font-size: 12px; width: 34px; flex: none; }
+  .empty { color: var(--muted); font-size: 13px; }
+  textarea { width: 100%; height: 190px; font: 12px/1.35 ui-monospace, "DejaVu Sans Mono", monospace;
+             border: 1px solid var(--line); border-radius: 6px; padding: 6px; resize: vertical; }
+  .help { color: var(--muted); font-size: 12.5px; }
+  .help kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-bottom-width: 2px;
+              border-radius: 3px; padding: 0 3px; background: var(--bg); }
+  .help li { margin-bottom: 2px; }
+  .help ul { padding-left: 16px; margin: 4px 0; }
+  footer { grid-column: 1 / 3; display: flex; gap: 18px; padding: 4px 12px; border-top: 1px solid var(--line);
+           background: var(--panel); color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  footer .msg { margin-left: auto; color: var(--ink); }
+  footer .msg.err { color: var(--danger); }
+  .chk { display: flex; gap: 5px; align-items: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Zone della mappa</h1>
+  <div class="group">
+    <label class="btn" title="map yaml + pgm insieme (selezione multipla), o trascinali sulla mappa">Apri mappa…
+      <input id="fMap" type="file" multiple accept=".yaml,.yml,.pgm"></label>
+    <label class="btn" title="&lt;mappa&gt;_zones.yaml">Apri zone…<input id="fZones" type="file" accept=".yaml,.yml"></label>
+  </div>
+  <div class="group">
+    <button id="mSelect" class="on" title="seleziona, sposta vertici e zone (V)">Modifica</button>
+    <button id="mPoly" title="poligono: clic sui vertici, Invio o doppio clic chiude (P)">Poligono</button>
+    <button id="mRect" title="rettangolo: trascina (R)">Rettangolo</button>
+  </div>
+  <div class="group">
+    <button id="bUndo" title="Ctrl+Z">Annulla</button>
+    <button id="bRedo" title="Ctrl+Y">Ripeti</button>
+    <button id="bFit" title="tutta la mappa (F)">Adatta</button>
+  </div>
+  <div class="group">
+    <span class="chk"><input id="cSnap" type="checkbox" checked><label for="cSnap">griglia 5 cm</label></span>
+    <span class="chk"><input id="cFoot" type="checkbox"><label for="cFoot">ingombro robot</label></span>
+  </div>
+  <div class="group">
+    <button id="bSave" class="primary" title="scarica &lt;mappa&gt;_zones.yaml (Ctrl+S)">Salva yaml</button>
+    <button id="bCopy">Copia</button>
+  </div>
+</header>
+
+<div id="wrap">
+  <canvas id="cv"></canvas>
+  <div id="drop"><div><b>Trascina qui</b> il file yaml della mappa e il suo pgm<br>
+    (es. <code>sar_map.yaml</code> + <code>.pgm</code> di azrael_app/map),<br>
+    poi, se c'è già, il file <code>&lt;mappa&gt;_zones.yaml</code>.</div></div>
+</div>
+
+<aside>
+  <h2>Zone</h2>
+  <div id="list"></div>
+  <h2>File</h2>
+  <textarea id="out" spellcheck="false" readonly></textarea>
+  <h2>Comandi</h2>
+  <div class="help"><ul>
+    <li><b>Poligono</b>: clic per ogni vertice; chiude un clic sul primo vertice, <kbd>Invio</kbd> o doppio clic; <kbd>Backspace</kbd> toglie l'ultimo, <kbd>Esc</kbd> annulla.</li>
+    <li><b>Rettangolo</b>: trascina.</li>
+    <li><b>Modifica</b>: trascina un vertice; doppio clic su un lato aggiunge un vertice; <kbd>Alt</kbd>+clic su un vertice lo toglie; trascina dentro la zona per spostarla; <kbd>Canc</kbd> elimina la zona selezionata.</li>
+    <li>Pan: tasto destro o centrale, oppure <kbd>Spazio</kbd>+trascina. Zoom: rotella.</li>
+    <li>Tag: separati da virgola. Un nodo sceglie le zone per nome o per tag (es. slip survey: <code>zones:=FreeArea</code> o <code>zones:=cari</code>).</li>
+  </ul></div>
+</aside>
+
+<footer>
+  <span id="sMap">nessuna mappa</span>
+  <span id="sPos"></span>
+  <span id="sMsg" class="msg"></span>
+</footer>
+
+<script>
+'use strict';
+// ------------------------------------------------------------------------------------------- state
+const FOOT = { hl: 0.68, hw: 0.40 };          // footprint of nav_params.yaml (1.36 x 0.80 m)
+const PALETTE = ['#d9730d', '#1f6feb', '#2e7d32', '#9c27b0', '#c62828', '#00838f', '#6d4c41', '#ad1457'];
+let map = null;          // {name, res, origin:[x,y], w, h, canvas}
+let zones = [];          // [{name, tags:[], note, polygon:[[x,y],...]}]
+let sel = -1;            // selected zone
+let mode = 'select';
+let draft = null;        // polygon being drawn: [[x,y],...]
+let rectStart = null, rectEnd = null;
+let view = { cx: 0, cy: 0, scale: 40 };   // world point at the canvas centre, px per metre
+let mouse = null;        // last world position
+let drag = null;         // {kind:'pan'|'vertex'|'zone', ...}
+let spaceDown = false;
+const undoStack = [], redoStack = [];
+let pendingYaml = null, pendingPgm = null;   // map files waiting for their pair
+
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+
+// ------------------------------------------------------------------------------------------- yaml
+// Minimal YAML reader for the map yaml and the zones file: block mappings and lists, flow lists and
+// mappings, quoted and plain scalars, comments. Enough for what map_saver, yaml.safe_dump and this
+// editor write.
+function parseFlow(src) {
+  let i = 0;
+  const ws = () => { while (i < src.length && /\s/.test(src[i])) i++; };
+  function value() {
+    ws();
+    const c = src[i];
+    if (c === '[') { i++; const a = []; ws(); if (src[i] === ']') { i++; return a; }
+      for (;;) { a.push(value()); ws(); if (src[i] === ',') { i++; continue; } if (src[i] === ']') { i++; return a; }
+        throw new Error('flow list: atteso , o ]'); } }
+    if (c === '{') { i++; const o = {}; ws(); if (src[i] === '}') { i++; return o; }
+      for (;;) { const k = value(); ws(); if (src[i] !== ':') throw new Error('flow map: atteso :'); i++;
+        o[String(k)] = value(); ws(); if (src[i] === ',') { i++; continue; } if (src[i] === '}') { i++; return o; }
+        throw new Error('flow map: atteso , o }'); } }
+    if (c === '"' || c === "'") { const q = c; i++; let s = '';
+      while (i < src.length && src[i] !== q) { if (q === '"' && src[i] === '\\') { i++; s += ({n: '\n', t: '\t'})[src[i]] ?? src[i]; }
+        else if (q === "'" && src[i] === "'" && src[i + 1] === "'") { s += "'"; i++; } else s += src[i]; i++; }
+      i++; return s; }
+    let s = ''; while (i < src.length && !/[,\]}:]/.test(src[i]) || (src[i] === ':' && !/[\s,\]}]/.test(src[i + 1] ?? ' '))) s += src[i++];
+    return scalar(s.trim());
+  }
+  const v = value(); ws();
+  if (i < src.length) throw new Error('testo in più dopo il valore: ' + src.slice(i, i + 20));
+  return v;
+}
+function scalar(s) {
+  if (s === '' || s === '~' || s === 'null') return null;
+  if (s === 'true' || s === 'True') return true;
+  if (s === 'false' || s === 'False') return false;
+  if (/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(s)) return Number(s);
+  if ((s[0] === '"' || s[0] === "'") && s.length > 1) return parseFlow(s);
+  return s;
+}
+function stripComment(line) {
+  let q = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q) { if (c === q) q = null; continue; }
+    if (c === '"' || c === "'") q = c;
+    else if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+  }
+  return line;
+}
+function parseYaml(text) {
+  const lines = text.split(/\r?\n/).map(l => stripComment(l).replace(/\s+$/, ''))
+    .map(l => ({ ind: l.length - l.trimStart().length, t: l.trim() })).filter(l => l.t && l.t !== '---' && l.t !== '...');
+  let k = 0;
+  function inline(rest) {           // value after "key:" or "- " on the same line
+    if (rest[0] === '[' || rest[0] === '{') {
+      let s = rest;                  // flow value continued on the next lines
+      while (!balanced(s) && k < lines.length) s += ' ' + lines[k++].t;
+      return parseFlow(s);
+    }
+    return scalar(rest);
+  }
+  function block(ind) {
+    if (k >= lines.length) return null;
+    if (lines[k].t.startsWith('- ') || lines[k].t === '-') {
+      const a = [];
+      while (k < lines.length && lines[k].ind === ind && (lines[k].t.startsWith('- ') || lines[k].t === '-')) {
+        const rest = lines[k].t.slice(1).trim(), itemInd = ind + 2;
+        if (!rest) { k++; a.push(k < lines.length && lines[k].ind > ind ? block(lines[k].ind) : null); continue; }
+        if (/^[^\[{"'][^:]*:(\s|$)/.test(rest) || /^["'][^"']*["']\s*:(\s|$)/.test(rest)) {   // "- key: v" opens a mapping
+          lines[k] = { ind: itemInd, t: rest };
+          a.push(block(itemInd));
+        } else { k++; a.push(inline(rest)); }
+      }
+      return a;
+    }
+    const o = {};
+    while (k < lines.length && lines[k].ind === ind && !lines[k].t.startsWith('- ')) {
+      const m = /^("[^"]*"|'[^']*'|[^:]+?)\s*:(?:\s+(.*))?$/.exec(lines[k].t);
+      if (!m) throw new Error('riga non capita: ' + lines[k].t);
+      const key = String(scalar(m[1])), rest = (m[2] ?? '').trim();
+      k++;
+      if (rest) o[key] = inline(rest);
+      else if (k < lines.length && (lines[k].ind > ind || (lines[k].ind === ind && lines[k].t.startsWith('- '))))
+        o[key] = block(lines[k].ind);
+      else o[key] = null;
+    }
+    return o;
+  }
+  return lines.length ? block(lines[0].ind) : {};
+}
+function balanced(s) {
+  let d = 0, q = null;
+  for (const c of s) { if (q) { if (c === q) q = null; } else if (c === '"' || c === "'") q = c;
+    else if (c === '[' || c === '{') d++; else if (c === ']' || c === '}') d--; }
+  return d === 0;
+}
+function yq(s) { return /^[A-Za-z0-9_.\/-]+$/.test(s) && !/^(true|false|null|yes|no|on|off|~|[-+]?[\d.]+)$/i.test(s) ? s : JSON.stringify(s); }
+function fmt(v) { return (Math.round(v * 1000) / 1000).toFixed(3); }
+
+function zonesYaml() {
+  const stem = map ? map.name.replace(/\.ya?ml$/, '') : 'map';
+  let s = `# Zones of ${stem}: named polygons in the frame of the map [m].\n` +
+          `# Format: azrael_app/map/README.md. Drawn with azrael_app/tools/zone_editor.html.\n` +
+          `map: ${yq(map ? map.name : stem + '.yaml')}\nframe_id: map\n`;
+  if (!zones.length) return s + 'zones: []\n';
+  s += 'zones:\n';
+  for (const z of zones) {
+    s += `  - name: ${yq(z.name)}\n    tags: [${z.tags.map(yq).join(', ')}]\n`;
+    if (z.note) s += `    note: ${JSON.stringify(z.note)}\n`;
+    s += `    polygon: [${z.polygon.map(p => `[${fmt(p[0])}, ${fmt(p[1])}]`).join(', ')}]\n`;
+  }
+  return s;
+}
+
+// ------------------------------------------------------------------------------------------- map
+function parsePgm(buf) {
+  const b = new Uint8Array(buf);
+  let pos = 0; const tok = [];
+  while (tok.length < 4) {
+    while (pos < b.length && /\s/.test(String.fromCharCode(b[pos]))) pos++;
+    if (b[pos] === 35) { while (pos < b.length && b[pos] !== 10) pos++; continue; }
+    let t = ''; while (pos < b.length && !/\s/.test(String.fromCharCode(b[pos]))) t += String.fromCharCode(b[pos++]);
+    tok.push(t);
+  }
+  const [magic, w, h, maxv] = [tok[0], +tok[1], +tok[2], +tok[3]];
+  pos++;
+  let pix;
+  if (magic === 'P5' && maxv < 256) pix = b.subarray(pos, pos + w * h);
+  else if (magic === 'P2') {
+    pix = new Uint8Array(w * h);
+    const nums = new TextDecoder().decode(b.subarray(pos)).trim().split(/\s+/);
+    for (let i = 0; i < w * h; i++) pix[i] = Math.round(+nums[i] * 255 / maxv);
+  } else throw new Error('pgm: solo P5 a 8 bit o P2');
+  return { w, h, pix };
+}
+function buildMap(yamlName, meta, pgm) {
+  const neg = meta.negate ? 1 : 0, occT = meta.occupied_thresh ?? 0.65, freeT = meta.free_thresh ?? 0.25;
+  const trinary = (meta.mode ?? 'trinary') === 'trinary';
+  const c = document.createElement('canvas'); c.width = pgm.w; c.height = pgm.h;
+  const g = c.getContext('2d'), img = g.createImageData(pgm.w, pgm.h);
+  for (let i = 0; i < pgm.w * pgm.h; i++) {
+    const v = pgm.pix[i], p = neg ? v / 255 : (255 - v) / 255;
+    let col;
+    if (p > occT) col = 40; else if (p < freeT && !(trinary && v === 205)) col = 255; else col = 205;
+    img.data[4 * i] = img.data[4 * i + 1] = img.data[4 * i + 2] = col; img.data[4 * i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  map = { name: yamlName, res: +meta.resolution, origin: [+meta.origin[0], +meta.origin[1]], w: pgm.w, h: pgm.h, canvas: c };
+  if (Math.abs(+(meta.origin[2] ?? 0)) > 1e-6) msg('attenzione: origine della mappa ruotata, non supportata', true);
+  $('drop').classList.add('hidden');
+  $('sMap').textContent = `${yamlName} · ${pgm.w}×${pgm.h} · ${map.res} m · origine (${fmt(map.origin[0])}, ${fmt(map.origin[1])})`;
+  const saved = localStorage.getItem('azrael_zones:' + yamlName);
+  if (saved && !zones.length) { try { zones = JSON.parse(saved); msg('zone ripristinate dalla sessione precedente (bozza locale)'); } catch (e) { /* ignore */ } }
+  fit(); changed(false);
+}
+
+// ------------------------------------------------------------------------------------------- files
+async function openFiles(files) {
+  for (const f of files) {
+    try {
+      if (/\.pgm$/i.test(f.name)) { pendingPgm = { name: f.name, data: parsePgm(await f.arrayBuffer()) }; continue; }
+      const text = await f.text(), doc = parseYaml(text) || {};
+      if ('zones' in doc) { loadZones(doc, f.name); continue; }
+      if ('resolution' in doc && 'image' in doc) { pendingYaml = { name: f.name, meta: doc }; continue; }
+      msg(`${f.name}: non è né una mappa né un file di zone`, true);
+    } catch (e) { msg(`${f.name}: ${e.message}`, true); }
+  }
+  if (pendingYaml) {
+    const want = String(pendingYaml.meta.image).split('/').pop();
+    if (pendingPgm && pendingPgm.name === want) {
+      buildMap(pendingYaml.name, pendingYaml.meta, pendingPgm.data); pendingYaml = pendingPgm = null;
+    } else msg(`apri anche ${want} (l'immagine della mappa)`, !!pendingPgm);
+  } else if (pendingPgm && !map) msg('apri anche il file yaml della mappa');
+}
+function loadZones(doc, fname) {
+  if ((doc.frame_id ?? 'map') !== 'map') throw new Error(`frame_id ${doc.frame_id}: solo map`);
+  const out = [];
+  for (const z of doc.zones || []) {
+    const poly = (z.polygon || []).map(p => [+p[0], +p[1]]);
+    if (poly.length > 3 && poly[0][0] === poly.at(-1)[0] && poly[0][1] === poly.at(-1)[1]) poly.pop();   // closed by repeating the first vertex
+    if (poly.length < 3 || poly.some(p => !isFinite(p[0]) || !isFinite(p[1]))) throw new Error(`zona ${z.name}: poligono non valido`);
+    out.push({ name: String(z.name ?? ''), tags: (z.tags || []).map(String), note: String(z.note ?? ''), polygon: poly });
+  }
+  pushUndo(); zones = out; sel = -1;
+  if (map && doc.map && doc.map !== map.name) msg(`${fname}: zone della mappa ${doc.map}, aperta ${map.name}`, true);
+  else msg(`${fname}: ${out.length} zone`);
+  changed();
+}
+$('fMap').onchange = e => { openFiles([...e.target.files]); e.target.value = ''; };
+$('fZones').onchange = e => { openFiles([...e.target.files]); e.target.value = ''; };
+const wrap = $('wrap');
+wrap.addEventListener('dragover', e => { e.preventDefault(); });
+wrap.addEventListener('drop', e => { e.preventDefault(); openFiles([...e.dataTransfer.files]); });
+
+// ------------------------------------------------------------------------------------------- view
+function resize() {
+  const r = wrap.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
+  draw();
+}
+const W2S = (x, y) => { const dpr = window.devicePixelRatio || 1;
+  return [cv.width / 2 + (x - view.cx) * view.scale * dpr, cv.height / 2 - (y - view.cy) * view.scale * dpr]; };
+const S2W = (sx, sy) => [view.cx + (sx - cv.clientWidth / 2) / view.scale, view.cy - (sy - cv.clientHeight / 2) / view.scale];
+function fit() {
+  if (!map) return;
+  // fit on the known part of the map (not the unknown margin of a large sheet)
+  const g = map.canvas.getContext('2d').getImageData(0, 0, map.w, map.h).data;
+  let x0 = map.w, x1 = -1, y0 = map.h, y1 = -1;
+  for (let r = 0; r < map.h; r++) for (let c = 0; c < map.w; c++) if (g[4 * (r * map.w + c)] !== 205) {
+    if (c < x0) x0 = c; if (c > x1) x1 = c; if (r < y0) y0 = r; if (r > y1) y1 = r; }
+  if (x1 < 0) { x0 = 0; x1 = map.w - 1; y0 = 0; y1 = map.h - 1; }
+  const wx0 = map.origin[0] + x0 * map.res, wx1 = map.origin[0] + (x1 + 1) * map.res;
+  const wy0 = map.origin[1] + (map.h - 1 - y1) * map.res, wy1 = map.origin[1] + (map.h - y0) * map.res;
+  view.cx = (wx0 + wx1) / 2; view.cy = (wy0 + wy1) / 2;
+  view.scale = 0.92 * Math.min(cv.clientWidth / (wx1 - wx0), cv.clientHeight / (wy1 - wy0));
+  draw();
+}
+const snap = p => $('cSnap').checked ? p.map(v => +(Math.round(v / 0.05) * 0.05).toFixed(3)) : p.map(v => +v.toFixed(4));
+const color = i => PALETTE[i % PALETTE.length];
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1, s = view.scale * dpr;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#e9e9e4'; ctx.fillRect(0, 0, cv.width, cv.height);
+  if (map) {
+    const [sx, sy] = W2S(map.origin[0], map.origin[1] + map.h * map.res);
+    ctx.imageSmoothingEnabled = s * map.res < 4;
+    ctx.drawImage(map.canvas, sx, sy, map.w * map.res * s, map.h * map.res * s);
+    // 1 m grid, light, only when it is not too dense
+    if (s > 25) {
+      const [wx0, wy1] = S2W(0, 0), [wx1, wy0] = S2W(cv.clientWidth, cv.clientHeight);
+      ctx.strokeStyle = 'rgba(0,0,0,0.07)'; ctx.lineWidth = 1; ctx.beginPath();
+      for (let x = Math.ceil(wx0); x <= wx1; x++) { const [a] = W2S(x, 0); ctx.moveTo(a, 0); ctx.lineTo(a, cv.height); }
+      for (let y = Math.ceil(wy0); y <= wy1; y++) { const [, b] = W2S(0, y); ctx.moveTo(0, b); ctx.lineTo(cv.width, b); }
+      ctx.stroke();
+    }
+    const [ox, oy] = W2S(0, 0);    // map frame axes
+    ctx.lineWidth = 2 * dpr;
+    ctx.strokeStyle = '#c62828'; ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ox + 0.6 * s, oy); ctx.stroke();
+    ctx.strokeStyle = '#2e7d32'; ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ox, oy - 0.6 * s); ctx.stroke();
+  }
+  zones.forEach((z, i) => {
+    const c = color(i), isSel = i === sel;
+    ctx.beginPath();
+    z.polygon.forEach((p, j) => { const [a, b] = W2S(p[0], p[1]); j ? ctx.lineTo(a, b) : ctx.moveTo(a, b); });
+    ctx.closePath();
+    ctx.fillStyle = c + (isSel ? '40' : '26'); ctx.fill();
+    ctx.lineWidth = (isSel ? 2.5 : 1.6) * dpr; ctx.strokeStyle = c; ctx.stroke();
+    const [cx, cy] = W2S(...centroid(z.polygon));
+    ctx.font = `600 ${12 * dpr}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3 * dpr; ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.strokeText(z.name, cx, cy);
+    ctx.fillStyle = c; ctx.fillText(z.name, cx, cy);
+    if (isSel && mode === 'select') z.polygon.forEach(p => {
+      const [a, b] = W2S(p[0], p[1]);
+      ctx.fillStyle = '#fff'; ctx.strokeStyle = c; ctx.lineWidth = 1.5 * dpr;
+      ctx.beginPath(); ctx.rect(a - 4 * dpr, b - 4 * dpr, 8 * dpr, 8 * dpr); ctx.fill(); ctx.stroke();
+    });
+  });
+  const pending = draft ? draft.concat(mouse ? [snap(mouse)] : []) : null;
+  if (pending && pending.length) {
+    ctx.beginPath(); pending.forEach((p, j) => { const [a, b] = W2S(p[0], p[1]); j ? ctx.lineTo(a, b) : ctx.moveTo(a, b); });
+    ctx.setLineDash([6 * dpr, 4 * dpr]); ctx.strokeStyle = color(zones.length); ctx.lineWidth = 2 * dpr; ctx.stroke(); ctx.setLineDash([]);
+    draft.forEach(p => { const [a, b] = W2S(p[0], p[1]); ctx.fillStyle = color(zones.length); ctx.beginPath(); ctx.arc(a, b, 3.5 * dpr, 0, 7); ctx.fill(); });
+  }
+  if (rectStart && rectEnd) {
+    const [a, b] = W2S(rectStart[0], rectStart[1]), [c2, d] = W2S(rectEnd[0], rectEnd[1]);
+    ctx.setLineDash([6 * dpr, 4 * dpr]); ctx.strokeStyle = color(zones.length); ctx.lineWidth = 2 * dpr;
+    ctx.strokeRect(a, b, c2 - a, d - b); ctx.setLineDash([]);
+  }
+  if ($('cFoot').checked && mouse) {   // footprint at the cursor, along x and along y
+    for (const [hx, hy, col] of [[FOOT.hl, FOOT.hw, 'rgba(31,111,235,0.8)'], [FOOT.hw, FOOT.hl, 'rgba(31,111,235,0.35)']]) {
+      const [a, b] = W2S(mouse[0] - hx, mouse[1] + hy);
+      ctx.strokeStyle = col; ctx.lineWidth = 1.5 * dpr; ctx.strokeRect(a, b, 2 * hx * s, 2 * hy * s);
+    }
+  }
+}
+function centroid(poly) {
+  let a = 0, cx = 0, cy = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x0, y0] = poly[i], [x1, y1] = poly[(i + 1) % poly.length], k = x0 * y1 - x1 * y0;
+    a += k; cx += (x0 + x1) * k; cy += (y0 + y1) * k;
+  }
+  if (Math.abs(a) < 1e-9) return poly.reduce((s, p) => [s[0] + p[0] / poly.length, s[1] + p[1] / poly.length], [0, 0]);
+  return [cx / (3 * a), cy / (3 * a)];
+}
+const area = poly => Math.abs(poly.reduce((s, p, i) => { const q = poly[(i + 1) % poly.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+function inside(poly, x, y) {
+  let r = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < xi + (y - yi) * (xj - xi) / (yj - yi)) r = !r;
+  }
+  return r;
+}
+
+// ------------------------------------------------------------------------------------------- edit
+function snapshot() { return JSON.stringify({ zones, sel }); }
+function pushUndo() { undoStack.push(snapshot()); if (undoStack.length > 200) undoStack.shift(); redoStack.length = 0; }
+function restore(s) { const o = JSON.parse(s); zones = o.zones; sel = o.sel; changed(); }
+function undo() { if (draft && draft.length) { draft.pop(); draw(); return; } if (!undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()); }
+function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()); }
+
+function newName() { let k = zones.length + 1; while (zones.some(z => z.name === 'zona_' + k)) k++; return 'zona_' + k; }
+function addZone(poly) {
+  if (poly.length < 3 || area(poly) < 1e-4) { msg('zona troppo piccola', true); return; }
+  pushUndo(); zones.push({ name: newName(), tags: [], note: '', polygon: poly }); sel = zones.length - 1;
+  changed();
+  const el = document.querySelector('.zone.sel input.name'); if (el) { el.focus(); el.select(); }
+}
+function closeDraft() { if (draft && draft.length >= 3) addZone(draft); draft = null; draw(); }
+function setMode(m) {
+  mode = m; draft = null; rectStart = rectEnd = null;
+  for (const [id, mm] of [['mSelect', 'select'], ['mPoly', 'poly'], ['mRect', 'rect']]) $(id).classList.toggle('on', m === mm);
+  cv.style.cursor = m === 'select' ? 'default' : 'crosshair'; draw();
+}
+$('mSelect').onclick = () => setMode('select'); $('mPoly').onclick = () => setMode('poly'); $('mRect').onclick = () => setMode('rect');
+$('bUndo').onclick = undo; $('bRedo').onclick = redo; $('bFit').onclick = fit;
+$('cFoot').onchange = draw; $('cSnap').onchange = draw;
+
+function hitVertex(sx, sy) {        // [zone, vertex] under the cursor, the selected zone first; or null
+  const tol = 8 / view.scale, [x, y] = S2W(sx, sy);
+  const order = zones.map((z, i) => i).filter(i => i !== sel).reverse();
+  if (sel >= 0) order.unshift(sel);
+  for (const i of order) {
+    const v = zones[i].polygon.findIndex(p => Math.hypot(p[0] - x, p[1] - y) < tol);
+    if (v >= 0) return [i, v];
+  }
+  return null;
+}
+function hitEdge(sx, sy) {
+  if (sel < 0) return -1;
+  const [x, y] = S2W(sx, sy), P = zones[sel].polygon, tol = 7 / view.scale;
+  for (let i = 0; i < P.length; i++) {
+    const [ax, ay] = P[i], [bx, by] = P[(i + 1) % P.length], dx = bx - ax, dy = by - ay;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    if (Math.hypot(ax + t * dx - x, ay + t * dy - y) < tol) return i;
+  }
+  return -1;
+}
+const evPos = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+
+cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('mousedown', e => {
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();   // keys to the map
+  const [sx, sy] = evPos(e), w = S2W(sx, sy);
+  if (e.button === 1 || e.button === 2 || spaceDown) { drag = { kind: 'pan', sx, sy, cx: view.cx, cy: view.cy }; cv.style.cursor = 'grabbing'; return; }
+  if (e.button !== 0 || !map) return;
+  if (mode === 'poly') {
+    if (draft && draft.length >= 3) {             // click on the first vertex: close
+      const [fx, fy] = W2S(draft[0][0], draft[0][1]), d = window.devicePixelRatio || 1;
+      if (Math.hypot(fx / d - sx, fy / d - sy) < 9) { closeDraft(); return; }
+    }
+    (draft = draft || []).push(snap(w)); draw(); return;
+  }
+  if (mode === 'rect') { rectStart = snap(w); rectEnd = null; return; }
+  const hv = hitVertex(sx, sy);
+  if (hv) {
+    setSel(hv[0]);
+    const v = hv[1];
+    if (e.altKey) { if (zones[sel].polygon.length > 3) { pushUndo(); zones[sel].polygon.splice(v, 1); changed(); } else msg('servono almeno 3 vertici', true); return; }
+    pushUndo(); drag = { kind: 'vertex', v }; return;
+  }
+  const z = zones.map((z, i) => i).reverse().find(i => inside(zones[i].polygon, w[0], w[1]));
+  if (z !== undefined) { setSel(z); pushUndo(); drag = { kind: 'zone', last: snap(w), moved: false }; draw(); return; }
+  setSel(-1);
+});
+window.addEventListener('mousemove', e => {
+  const [sx, sy] = evPos(e);
+  mouse = S2W(sx, sy);
+  $('sPos').textContent = map ? `x ${fmt(mouse[0])}  y ${fmt(mouse[1])} m` : '';
+  if (drag && drag.kind === 'pan') { view.cx = drag.cx - (sx - drag.sx) / view.scale; view.cy = drag.cy + (sy - drag.sy) / view.scale; }
+  else if (drag && drag.kind === 'vertex') { zones[sel].polygon[drag.v] = snap(mouse); changed(false); }
+  else if (drag && drag.kind === 'zone') {
+    const p = snap(mouse), dx = p[0] - drag.last[0], dy = p[1] - drag.last[1];
+    if (dx || dy) { zones[sel].polygon = zones[sel].polygon.map(q => [q[0] + dx, q[1] + dy]); drag.last = p; drag.moved = true; changed(false); }
+  } else if (mode === 'rect' && rectStart && e.buttons & 1) rectEnd = snap(mouse);
+  else if (mode === 'select' && !drag) cv.style.cursor = hitVertex(sx, sy) ? 'move' : 'default';
+  draw();
+});
+window.addEventListener('mouseup', () => {
+  if (drag) {
+    if (drag.kind === 'zone' && !drag.moved) undoStack.pop();
+    if (drag.kind !== 'pan') changed();
+    drag = null; cv.style.cursor = mode === 'select' ? 'default' : 'crosshair';
+  }
+  if (mode === 'rect' && rectStart) {
+    if (rectEnd && Math.abs(rectEnd[0] - rectStart[0]) > 0.04 && Math.abs(rectEnd[1] - rectStart[1]) > 0.04) {
+      const [x0, x1] = [rectStart[0], rectEnd[0]].sort((a, b) => a - b), [y0, y1] = [rectStart[1], rectEnd[1]].sort((a, b) => a - b);
+      addZone([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+    }
+    rectStart = rectEnd = null; draw();
+  }
+});
+cv.addEventListener('dblclick', e => {
+  if (mode === 'poly') { if (draft) draft.pop(); closeDraft(); return; }   // the 2nd click of the double click added a point
+  if (mode !== 'select') return;
+  const [sx, sy] = evPos(e), i = hitEdge(sx, sy);
+  if (i >= 0 && !hitVertex(sx, sy)) { pushUndo(); zones[sel].polygon.splice(i + 1, 0, snap(S2W(sx, sy))); changed(); }
+});
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  const [sx, sy] = evPos(e), before = S2W(sx, sy);
+  view.scale = Math.max(2, Math.min(2000, view.scale * Math.exp(-e.deltaY * 0.0015)));
+  const after = S2W(sx, sy); view.cx += before[0] - after[0]; view.cy += before[1] - after[1];
+  draw();
+}, { passive: false });
+window.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') { if (e.key === 'Escape') e.target.blur(); return; }
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+  else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); redo(); }
+  else if ((e.ctrlKey || e.metaKey) && k === 's') { e.preventDefault(); save(); }
+  else if (e.key === ' ') { spaceDown = true; e.preventDefault(); }
+  else if (e.key === 'Enter' && mode === 'poly') closeDraft();
+  else if (e.key === 'Escape') { draft = null; rectStart = rectEnd = null; if (mode === 'select') setSel(-1); draw(); }
+  else if (e.key === 'Backspace' && mode === 'poly' && draft) { e.preventDefault(); draft.pop(); draw(); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && mode === 'select' && sel >= 0) { e.preventDefault(); removeZone(sel); }
+  else if (k === 'v') setMode('select'); else if (k === 'p') setMode('poly'); else if (k === 'r') setMode('rect');
+  else if (k === 'f') fit();
+});
+window.addEventListener('keyup', e => { if (e.key === ' ') spaceDown = false; });
+function removeZone(i) { pushUndo(); zones.splice(i, 1); sel = -1; changed(); }
+
+// ------------------------------------------------------------------------------------------- panel
+function renderList() {
+  const L = $('list'); L.innerHTML = '';
+  if (!zones.length) { L.innerHTML = '<div class="empty">Nessuna zona. Disegnane una con Poligono o Rettangolo.</div>'; return; }
+  zones.forEach((z, i) => {
+    const d = document.createElement('div'); d.className = 'zone' + (i === sel ? ' sel' : '');
+    d.innerHTML = `<div class="row"><span class="sw" style="background:${color(i)}"></span>
+        <input class="name" value="" title="nome (unico)"><button class="danger" title="elimina">✕</button></div>
+      <div class="row"><span class="lbl">tag</span><input class="tags" placeholder="survey, slow, …"></div>
+      <div class="row"><span class="lbl">nota</span><input class="note" placeholder=""></div>
+      <div class="row meta"></div>`;
+    const [nm, tg, nt] = d.querySelectorAll('input');
+    nm.value = z.name; tg.value = z.tags.join(', '); nt.value = z.note;
+    // input: live in the yaml; one undo step per field edit (taken at the first keystroke)
+    const edit = f => { let first = true; return el => { el.oninput = () => { if (first) { pushUndo(); first = false; } f(el.value); changed(false); };
+                                                         el.onchange = () => { first = true; }; }; };
+    edit(v => { z.name = v.trim(); })(nm);
+    edit(v => { z.tags = v.split(',').map(s => s.trim()).filter(Boolean); })(tg);
+    edit(v => { z.note = v; })(nt);
+    d.querySelector('button').onclick = ev => { ev.stopPropagation(); removeZone(i); };
+    d.addEventListener('focusin', () => setSel(i));
+    d.onclick = () => setSel(i);
+    L.appendChild(d);
+  });
+  updateMeta();
+}
+function setSel(i) {
+  if (sel === i) return;
+  sel = i;
+  document.querySelectorAll('.zone').forEach((d, k) => d.classList.toggle('sel', k === sel));
+  draw();
+}
+function updateMeta() {             // vertex count, area and name check, without rebuilding the inputs
+  const names = zones.map(z => z.name.trim());
+  document.querySelectorAll('.zone .meta').forEach((m, i) => {
+    const z = zones[i]; if (!z) return;
+    const bad = !names[i] || names.indexOf(names[i]) !== i;
+    m.innerHTML = `${z.polygon.length} vertici · ${area(z.polygon).toFixed(2)} m²` +
+                  (bad ? ' · <b style="color:var(--danger)">nome mancante o ripetuto</b>' : '');
+  });
+}
+function changed(list = true) {
+  if (list) renderList(); else updateMeta();
+  $('out').value = zonesYaml();
+  if (map) localStorage.setItem('azrael_zones:' + map.name, JSON.stringify(zones));
+  draw();
+}
+function problems() {
+  const names = zones.map(z => z.name.trim());
+  if (names.some(n => !n)) return 'una zona non ha nome';
+  const dup = names.find((n, i) => names.indexOf(n) !== i);
+  return dup ? `nome ripetuto: ${dup}` : '';
+}
+function save() {
+  const p = problems(); if (p) { msg(p, true); return; }
+  const stem = map ? map.name.replace(/\.ya?ml$/, '') : 'map';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([zonesYaml()], { type: 'text/yaml' }));
+  a.download = stem + '_zones.yaml'; a.click(); URL.revokeObjectURL(a.href);
+  msg(`scaricato ${a.download}: mettilo in azrael_app/map/ accanto alla mappa`);
+}
+$('bSave').onclick = save;
+$('bCopy').onclick = async () => {
+  const p = problems(); if (p) { msg(p, true); return; }
+  try { await navigator.clipboard.writeText(zonesYaml()); msg('yaml copiato'); }
+  catch (e) { $('out').select(); document.execCommand('copy'); msg('yaml copiato'); }
+};
+let msgTimer = null;
+function msg(t, err = false) {
+  const m = $('sMsg'); m.textContent = t; m.className = 'msg' + (err ? ' err' : '');
+  clearTimeout(msgTimer); msgTimer = setTimeout(() => { m.textContent = ''; }, err ? 9000 : 5000);
+}
+
+window.addEventListener('resize', resize);
+resize(); changed();
+</script>
+</body>
+</html>
